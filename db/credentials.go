@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 )
 
@@ -169,10 +170,22 @@ func (s *CredentialStore) Get(ctx context.Context, id int64) (*CredentialRecord,
 	return r, err
 }
 
-// ListByTask 取一个任务的全部凭据(按 id 升序,含解密 secret)。
-func (s *CredentialStore) ListByTask(ctx context.Context, taskID int64) ([]*CredentialRecord, error) {
-	rows, err := s.d.QueryContext(ctx,
-		`SELECT `+credentialCols+` FROM credentials WHERE task_id=$1 ORDER BY id`, taskID)
+// credListMax 是凭据台账一次最多取回的行数:跨任务视图在本表只增不减时是无界全表读,
+// 这里按 id 倒序只取最新 credListMax 行,扫描后回正为升序。任务视图(WHERE task_id=$1,
+// 走 idx_credentials_task)共用同一上限,只在单任务超限时截断最旧行。
+const credListMax = 2000
+
+// list 执行凭据查询:taskID>0 按任务过滤(命中 idx_credentials_task),倒序取最新
+// 若干行后回正为 id 升序。
+func (s *CredentialStore) list(ctx context.Context, taskID int64) ([]*CredentialRecord, error) {
+	query := `SELECT ` + credentialCols + ` FROM credentials`
+	args := []any{credListMax}
+	if taskID > 0 {
+		query += ` WHERE task_id=$1`
+		args = []any{taskID, credListMax}
+	}
+	query += ` ORDER BY id DESC LIMIT $` + strconv.Itoa(len(args))
+	rows, err := s.d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -185,27 +198,24 @@ func (s *CredentialStore) ListByTask(ctx context.Context, taskID int64) ([]*Cred
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
 }
 
-// ListAll 取全部凭据(按 id 升序,含解密 secret)——内网作战页跨任务视图用。
+// ListByTask 取一个任务的全部凭据(按 id 升序,含解密 secret)。
+func (s *CredentialStore) ListByTask(ctx context.Context, taskID int64) ([]*CredentialRecord, error) {
+	return s.list(ctx, taskID)
+}
+
+// ListAll 取最近 credListMax 条凭据(按 id 升序,含解密 secret)——内网作战页跨任务视图用。
 // 调用方负责脱敏(MaskSecret),secret 不明文出 server。
 func (s *CredentialStore) ListAll(ctx context.Context) ([]*CredentialRecord, error) {
-	rows, err := s.d.QueryContext(ctx,
-		`SELECT `+credentialCols+` FROM credentials ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*CredentialRecord{}
-	for rows.Next() {
-		r, err := s.scan(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return s.list(ctx, 0)
 }
 
 // SetVerified 标记凭据是否已实测可登录(复用打分的 verified 加分依赖它)。

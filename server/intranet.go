@@ -80,19 +80,18 @@ func (s *Server) intranetListSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	recs, err := s.sessStore.List(r.Context(), "")
+	// 有 task_id 就把过滤下推到 SQL（WHERE created_by_task=$1 走 idx_sessions_task）,
+	// 不再全量读回内存筛：台账上万行时列表页每次刷新都是全表读 + 逐行解密。
+	var recs []*db.SessionRecord
+	var err error
+	if taskID > 0 {
+		recs, err = s.sessStore.ListByTask(r.Context(), taskID, "")
+	} else {
+		recs, err = s.sessStore.List(r.Context(), "")
+	}
 	if err != nil {
 		writeErr(w, 500, "会话台账读取失败: "+err.Error())
 		return
-	}
-	if taskID > 0 {
-		filtered := recs[:0]
-		for _, rec := range recs {
-			if rec.CreatedByTask == taskID {
-				filtered = append(filtered, rec)
-			}
-		}
-		recs = filtered
 	}
 	items := []map[string]any{}
 	for _, rec := range recs {
@@ -731,33 +730,28 @@ func (s *Server) intranetTopology(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "资产读取失败: "+err.Error())
 		return
 	}
-	recs, err := s.sessStore.List(r.Context(), "")
+	// 任务视图把过滤下推到 SQL（会话 WHERE created_by_task=$1 / 隧道 WHERE task_id=$1,
+	// 分别命中 idx_sessions_task / idx_tunnels_task）,避免每次拓扑刷新全表读回内存筛。
+	tunnelStore := db.NewTunnelStore(s.m.pg)
+	var recs []*db.SessionRecord
+	var tunnels []*db.TunnelRecord
+	if taskID > 0 {
+		recs, err = s.sessStore.ListByTask(r.Context(), taskID, "")
+	} else {
+		recs, err = s.sessStore.List(r.Context(), "")
+	}
 	if err != nil {
 		writeErr(w, 500, "会话台账读取失败: "+err.Error())
 		return
 	}
-	if taskID > 0 { // 任务视图只留本任务创建的会话,避免串图
-		filtered := recs[:0]
-		for _, rec := range recs {
-			if rec.CreatedByTask == taskID {
-				filtered = append(filtered, rec)
-			}
-		}
-		recs = filtered
+	if taskID > 0 {
+		tunnels, err = tunnelStore.ListByTask(r.Context(), taskID)
+	} else {
+		tunnels, err = tunnelStore.List(r.Context())
 	}
-	tunnels, err := db.NewTunnelStore(s.m.pg).List(r.Context())
 	if err != nil {
 		writeErr(w, 500, "隧道台账读取失败: "+err.Error())
 		return
-	}
-	if taskID > 0 {
-		filtered := tunnels[:0]
-		for _, t := range tunnels {
-			if t.TaskID == taskID {
-				filtered = append(filtered, t)
-			}
-		}
-		tunnels = filtered
 	}
 	cb, _ := callbackHost() // 未配置回连地址时 is_callback 全 false
 	writeJSON(w, 200, buildTopology(assets, recs, tunnels, cb))
@@ -780,12 +774,10 @@ func (s *Server) taskIntranet(taskID int64) bool {
 		}
 	}
 	if s.sessStore != nil {
-		if recs, err := s.sessStore.List(s.ctx, db.SessionAlive); err == nil {
-			for _, r := range recs {
-				if r.CreatedByTask == taskID {
-					return true
-				}
-			}
+		// 只查本任务的存活会话（WHERE created_by_task=$1 AND status='alive'）:
+		// 原来取全局存活再逐行比对,会话一多就跟着变慢。
+		if recs, err := s.sessStore.ListByTask(s.ctx, taskID, db.SessionAlive); err == nil && len(recs) > 0 {
+			return true
 		}
 	}
 	return false

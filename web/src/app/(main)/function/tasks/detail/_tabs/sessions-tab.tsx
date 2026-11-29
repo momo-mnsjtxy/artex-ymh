@@ -32,7 +32,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
-import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
+import { SideQuestionButton, SideQuestionPane, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
 import {
@@ -1318,6 +1318,8 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   // 折叠态（手机端）标题栏要替代整张列表：显示当前会话名 + 其它会话的未读合计，
   // 否则收起后既不知道自己在看哪个会话，也看不到别处有新消息。
   const activeDisplayTitle = (active.role === "worker" ? sessionMeta.get(active.id)?.title : "") || active.title;
+  const sideLabel =
+    active.role === "worker" ? `Worker #${active.intent_id} · ${activeDisplayTitle}` : activeDisplayTitle;
   const hiddenUnread = React.useMemo(
     () => Object.entries(store).reduce((sum, [key, s]) => (key === activeKey ? sum : sum + s.unread), 0),
     [store, activeKey],
@@ -1915,14 +1917,11 @@ export function SessionsTab({ taskId }: { taskId: string }) {
             id="session-record"
             defaultSize={compact ? "62%" : "52%"}
             minSize="30%"
-            className="min-h-0 min-w-0"
+            className="flex min-h-0 min-w-0 flex-col"
           >
-            <SideQuestionWorkspace
-              side={side}
-              label={
-                active.role === "worker" ? `Worker #${active.intent_id} · ${activeDisplayTitle}` : activeDisplayTitle
-              }
-            >
+            {/* attachPanel={false}: the record is a plain pane of THIS group; the side
+                pane is attached beside it below, so the layout stays at 3 panes. */}
+            <SideQuestionWorkspace side={side} label={sideLabel} attachPanel={false}>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card">
                 <div className="flex min-w-0 items-center gap-x-2 border-b px-3 py-2 sm:px-4">
                   {(() => {
@@ -2236,6 +2235,7 @@ export function SessionsTab({ taskId }: { taskId: string }) {
               </div>
             </SideQuestionWorkspace>
           </ResizablePanel>
+          <SideQuestionPane side={side} label={sideLabel} />
           {detailOpen && (
             <>
               <ResizableHandle

@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsLg } from "@/hooks/use-lg";
 import { api } from "@/lib/api";
+import { isTunnelAlive } from "@/lib/tunnel-state";
 import type { Credential, IntranetTopology, ShellSession, Task, TunnelInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -183,6 +184,8 @@ export default function IntranetPage() {
   }, [sessions]);
 
   const aliveSessions = sessions.filter((s) => s.status === "alive").length;
+  // 隧道存活标记与态势总览同一口径（isTunnelAlive），台账不会比总览多算。
+  const aliveTunnels = tunnels.filter((t) => isTunnelAlive(t.state)).length;
 
   const topologyPane = (
     <Card className={cn("overflow-hidden py-0", isLg && "flex min-h-0 flex-1 flex-col")}>
@@ -287,7 +290,7 @@ export default function IntranetPage() {
             会话 {aliveSessions}/{sessions.length}
           </Badge>
           <Badge variant="secondary" className="tabular-nums">
-            隧道 {tunnels.length}
+            隧道 {aliveTunnels}/{tunnels.length}
           </Badge>
           <Badge variant="secondary" className="tabular-nums">
             凭据 {credentials.length}

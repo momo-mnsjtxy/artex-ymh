@@ -413,6 +413,35 @@ func (s *Server) assetCounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, counts)
 }
 
+// honeypotDefaultLimit 是蜜罐榜未指定 limit 时的条数。
+const honeypotDefaultLimit = 20
+
+// =====================================================================
+// GET /api/assets/honeypot
+// =====================================================================
+
+// honeypotAssets 是全库蜜罐榜:score>0 按评分降序,分页无关,总览不再只
+// 看 /assets 的一页。limit 默认 honeypotDefaultLimit、上限 maxAssetPageSize。
+func (s *Server) honeypotAssets(w http.ResponseWriter, r *http.Request) {
+	as := s.assetStore()
+	if as == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = honeypotDefaultLimit
+	} else if limit > maxAssetPageSize {
+		limit = maxAssetPageSize
+	}
+	assets, err := as.HoneypotTopAssets(limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"assets": assets})
+}
+
 // =====================================================================
 // DELETE /api/assets
 // =====================================================================

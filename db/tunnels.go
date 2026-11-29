@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -149,8 +150,16 @@ func (s *TunnelStore) List(ctx context.Context) ([]*TunnelRecord, error) {
 	return s.list(ctx, ``)
 }
 
+// tunnelListMax 是隧道台账一次最多取回的行数。台账只增不减（含 stopped 历史）,
+// 列表与拓扑每次刷新都全量读、没有边界;这里按 id 倒序只取最新 tunnelListMax 行,
+// 扫描后回正为升序。任务视图(WHERE task_id=$1 走 idx_tunnels_task)与存活/在途
+// 视图(WHERE state=... 走 idx_tunnels_state)用同一上限,只在超限时截断最旧行。
+const tunnelListMax = 2000
+
 func (s *TunnelStore) list(ctx context.Context, where string, args ...any) ([]*TunnelRecord, error) {
-	rows, err := s.d.QueryContext(ctx, `SELECT `+tunnelCols+` FROM tunnels`+where+` ORDER BY id`, args...)
+	args = append(args, tunnelListMax)
+	rows, err := s.d.QueryContext(ctx, `SELECT `+tunnelCols+` FROM tunnels`+where+
+		` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +172,14 @@ func (s *TunnelStore) list(ctx context.Context, where string, args ...any) ([]*T
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 倒序取最新若干行后回正，保持调用方原有 id 升序预期。
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
 }
 
 // Delete 删除台账行（部署失败逐层回滚的最后一步）。

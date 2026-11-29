@@ -4,6 +4,8 @@ import Link from "next/link";
 
 import { ArrowUpRight } from "lucide-react";
 
+import { isTunnelAlive } from "@/lib/tunnel-state";
+
 import { usePendingApprovals } from "../_components/pending-approvals";
 import { ActivityAndFindings } from "./_components/activity-and-findings";
 import { InventorySummary } from "./_components/inventory-summary";
@@ -11,9 +13,6 @@ import { PendingScopeSummary } from "./_components/pending-scope-summary";
 import { RecentTasks } from "./_components/recent-tasks";
 import { TokenUsage } from "./_components/token-usage";
 import { useDashboardData } from "./_components/use-dashboard-data";
-
-// 隧道存活态的口径：后端历史上出现过的三种写法都算活跃。
-const TUNNEL_ACTIVE_STATES = new Set(["active", "up", "alive"]);
 
 export default function DashboardPage() {
   const data = useDashboardData();
@@ -48,7 +47,7 @@ export default function DashboardPage() {
     },
     {
       label: "活跃隧道",
-      value: data.tunnelsLoaded ? data.tunnels.filter((t) => TUNNEL_ACTIVE_STATES.has(t.state)).length : null,
+      value: data.tunnelsLoaded ? data.tunnels.filter((t) => isTunnelAlive(t.state)).length : null,
       href: "/intranet",
       tone: "text-violet-400",
     },

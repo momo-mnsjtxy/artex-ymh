@@ -44,8 +44,21 @@ export function tunnelMatchesHost(
   return t.target_host === hostIp || t.listen_host === hostIp;
 }
 
-/** 凭据归属主机：凭据表没有宿主字段，只能拿 source（来源描述，常带 IP/主机名）做子串兜底。 */
+/** 凭据归属主机。host_asset_id 是后端权威字段（credentials.host_asset_id），先按它定归属：
+ *  页面传进来的可能是节点 id（asset-<id>）也可能是该主机 IP，两侧统一按字符串比、数字与数字字符串等价，
+ *  再剥掉 asset- 前缀比一次（纯数字比较与纯字符串比较都要能对上）。domain 命中次之，domain 常直接记主机 IP。
+ *  source（来源描述，文案里带 IP）只是没有宿主字段的历史数据的兜底，不再单独决定归属。 */
 export function credentialMatchesHost(c: Credential, hostId: string, hostIp: string): boolean {
-  const source = c.source ?? "";
+  const assetId = c.host_asset_id;
+  if (assetId !== undefined && assetId !== null) {
+    const id = String(assetId).trim();
+    if (id.length > 0) {
+      const bareHostId = hostId.replace(/^asset-/, "");
+      if (id === hostId || id === bareHostId || id === hostIp) return true;
+    }
+  }
+  const domain = c.domain;
+  if (domain.length > 0 && (domain === hostIp || domain === hostId)) return true;
+  const source = c.source;
   return (hostIp.length > 0 && source.includes(hostIp)) || (hostId.length > 0 && source.includes(hostId));
 }

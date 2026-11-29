@@ -224,42 +224,73 @@ function SidePanel({
   );
 }
 
+// The side-question pane as a composable fragment. Render it as a sibling inside the
+// caller's OWN panel group so attaching it never nests a second group (which would
+// add a panel to the caller's layout). Phone widths fall back to the drawer below.
+export function SideQuestionPane({
+  side,
+  label,
+  composerLayout = "stacked",
+}: {
+  side: SideQuestions;
+  label: string;
+  composerLayout?: ComposerLayout;
+}) {
+  const mobile = useIsMobile();
+  if (!side.open || !side.enabled || mobile) return null;
+  return (
+    <>
+      <ResizableHandle withHandle aria-label="调整旁路提问宽度" className="mx-1 self-stretch" />
+      <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
+        <SidePanel side={side} label={label} composerLayout={composerLayout} />
+      </ResizablePanel>
+    </>
+  );
+}
+
 export function SideQuestionWorkspace({
   side,
   label,
   children,
   composerLayout = "stacked",
+  attachPanel = true,
 }: {
   side: SideQuestions;
   label: string;
   children: ReactNode;
   composerLayout?: ComposerLayout;
+  /** false: render children bare and attach SideQuestionPane into the parent's group. */
+  attachPanel?: boolean;
 }) {
   const mobile = useIsMobile();
+  const drawer = (
+    <Drawer open={mobile && side.open && side.enabled} onOpenChange={side.setOpen}>
+      <DrawerContent className="h-[85svh]">
+        <DrawerHeader className="sr-only">
+          <DrawerTitle>旁路提问</DrawerTitle>
+          <DrawerDescription>{label} 的独立问答</DrawerDescription>
+        </DrawerHeader>
+        <SidePanel side={side} label={label} composerLayout={composerLayout} />
+      </DrawerContent>
+    </Drawer>
+  );
+  if (!attachPanel) {
+    return (
+      <>
+        {children}
+        {drawer}
+      </>
+    );
+  }
   return (
     <>
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="main-conversation" minSize="35%" className="flex min-h-0 min-w-0 flex-col">
           {children}
         </ResizablePanel>
-        {side.open && side.enabled && !mobile && (
-          <>
-            <ResizableHandle withHandle />
-            <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
-              <SidePanel side={side} label={label} composerLayout={composerLayout} />
-            </ResizablePanel>
-          </>
-        )}
+        <SideQuestionPane side={side} label={label} composerLayout={composerLayout} />
       </ResizablePanelGroup>
-      <Drawer open={mobile && side.open && side.enabled} onOpenChange={side.setOpen}>
-        <DrawerContent className="h-[85svh]">
-          <DrawerHeader className="sr-only">
-            <DrawerTitle>旁路提问</DrawerTitle>
-            <DrawerDescription>{label} 的独立问答</DrawerDescription>
-          </DrawerHeader>
-          <SidePanel side={side} label={label} composerLayout={composerLayout} />
-        </DrawerContent>
-      </Drawer>
+      {drawer}
     </>
   );
 }
