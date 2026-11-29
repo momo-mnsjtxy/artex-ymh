@@ -46,10 +46,13 @@ function StateBadge({ state }: { state: string }) {
 export function TunnelsTab({
   tunnels,
   loading,
+  filtered = false,
   onRefresh,
 }: {
   tunnels: TunnelInfo[];
   loading: boolean;
+  /** 台账已被拓扑选中主机过滤：空态文案要说清是被筛空，而不是真没有隧道。 */
+  filtered?: boolean;
   onRefresh: () => void;
 }) {
   const [pendingTeardown, setPendingTeardown] = React.useState<TunnelInfo | null>(null);
@@ -105,7 +108,7 @@ export function TunnelsTab({
               ) : tunnels.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} className="py-12 text-center text-sm text-muted-foreground">
-                    暂无隧道
+                    {filtered ? "该主机下暂无隧道" : "暂无隧道"}
                   </TableCell>
                 </TableRow>
               ) : (
