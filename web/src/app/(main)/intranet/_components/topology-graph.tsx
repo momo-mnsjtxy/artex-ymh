@@ -178,6 +178,18 @@ export function TopologyGraph({
   const applyData = React.useCallback(() => {
     const graph = graphRef.current;
     if (!graph || graph.destroyed) return;
+    // 选中的节点可能已不在新数据里（换了任务、主机下线）：留着它 G6 每次绘制都查不到该 id，
+    // 控制台刷 "Node not found"。这里先丢掉失效选中，顺带让下游台账复位。
+    if (selectedRef.current && !gDataRef.current.nodes.some((n) => n.id === selectedRef.current)) {
+      selectedRef.current = null;
+      onSelectHostRef.current(null);
+    }
+    // 先停旧布局再灌新数据：布局还在飞时换元素集，同样会查到被替换掉的节点。
+    try {
+      graph.stopLayout();
+    } catch {
+      /* 图可能尚未跑过布局 */
+    }
     graph.setData(gDataRef.current);
     // render() 异步跑 d3-force 布局；组件在布局落地前卸载时 G6 会在已清空的 context 上
     // 访问 transform 抛错（纯 teardown 竞态），吞掉即可；真正的渲染错误仍打日志。
