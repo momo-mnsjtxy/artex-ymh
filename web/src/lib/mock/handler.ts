@@ -866,6 +866,16 @@ function normalizedTemplateName(value: unknown): string {
     .join(" ");
 }
 
+// 内网台账的 task_id 归一：页面传的是任务字符串 id（如 t-acme-web），行里存的是数字。
+// 不复原就恒不相等，任务一过滤三台账与拓扑就全空。
+function mockNumericTaskID(q: URLSearchParams): number | undefined {
+  const raw = q.get("task_id");
+  if (!raw) return undefined;
+  const numeric = Number(raw);
+  if (Number.isSafeInteger(numeric) && numeric > 0) return numeric;
+  return mockTaskAssetID(raw);
+}
+
 // 内网会话台账的唯一来源：/sessions 直接返回，拓扑节点的存活数也从这里算，
 // 保证「图上点得到的主机」必然在会话台账里，不会出现永远演示空态的死节点。
 function mockSessions(): ShellSession[] {
@@ -1080,11 +1090,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { items };
   }
   if (path === "/intranet/topology" && m === "GET") {
-    if (q.has("task_id")) return { nodes: [], edges: [], segments: [] };
     const segment = "文档示例网段";
     // 节点必须是会话台账里真有宿主的主机，否则「选中 → 台账过滤 → 开工作台」永远只有空态。
-    const sessions = mockSessions();
-    const nodes = ["203.0.113.10", "10.10.10.20"].map((ip) => {
+    // 任务视图只留本任务创建的会话、由它们的宿主反推节点（对齐后端 task_id 的剥离语义），
+    // 不能像早先那样直接返回空图，否则一用任务下拉拓扑就无从选中。
+    const taskScoped = mockNumericTaskID(q);
+    const sessions = mockSessions().filter((s) => !taskScoped || s.created_by_task === taskScoped);
+    const hosts = [...new Set(sessions.map((s) => s.host_asset_id).filter(Boolean))];
+    const nodes = hosts.map((ip) => {
       const mine = sessions.filter((s) => s.host_asset_id === ip);
       return {
         id: ip,
@@ -1097,15 +1110,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     });
     return {
       nodes,
-      edges: [{ id: "example-link", kind: "tunnel", from: nodes[0].id, to: nodes[1].id, state: "stopped" }],
-      segments: [{ name: segment, color_key: "example" }],
+      edges:
+        nodes.length >= 2
+          ? [{ id: "example-link", kind: "tunnel", from: nodes[0].id, to: nodes[1].id, state: "stopped" }]
+          : [],
+      segments: nodes.length > 0 ? [{ name: segment, color_key: "example" }] : [],
     };
   }
+  // 任务参数解析：页面传的是任务字符串 id（t-acme-web），台账里存的是数字，必须归一，
+  // 否则 task_id 过滤恒空。与 mockTaskAssetID 同一套映射。
   // ── 内网会话 / 隧道（demo：字段与内网作战页消费面一致）──
   if (path === "/sessions" && m === "GET") {
     const sessions = mockSessions();
-    const sessionTask = q.get("task_id");
-    return { items: sessionTask ? sessions.filter((s) => String(s.created_by_task) === sessionTask) : sessions };
+    const sessionTask = mockNumericTaskID(q);
+    return { items: sessionTask ? sessions.filter((s) => s.created_by_task === sessionTask) : sessions };
   }
   if (path === "/tunnels" && m === "GET") {
     const base = Date.now();
@@ -1171,8 +1189,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         last_check: ago(5400),
       },
     ];
-    const tunnelTask = q.get("task_id");
-    return { items: tunnelTask ? tunnels.filter((t) => String(t.task_id) === tunnelTask) : tunnels };
+    const tunnelTask = mockNumericTaskID(q);
+    return { items: tunnelTask ? tunnels.filter((t) => t.task_id === tunnelTask) : tunnels };
   }
   // 凭据台账：source 文案里带宿主 IP，前端按 hostIp 子串过滤（credentialMatchesHost）。
   // 部分凭据指向别的主机，过滤命中时才能看出台账确实收窄。
@@ -1236,8 +1254,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         task_id: 3,
       },
     ];
-    const credTask = q.get("task_id");
-    return { items: credTask ? credentials.filter((c) => String(c.task_id) === credTask) : credentials };
+    const credTask = mockNumericTaskID(q);
+    return { items: credTask ? credentials.filter((c) => c.task_id === credTask) : credentials };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "pending-scope" && m === "GET") {
     return { items: [] };
