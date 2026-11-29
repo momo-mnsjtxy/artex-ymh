@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 )
 
@@ -178,15 +179,40 @@ func (s *SessionStore) Get(ctx context.Context, id int64) (*SessionRecord, error
 	return r, err
 }
 
-// List 取全部（按 id 升序）;status 非空时按状态过滤。
-func (s *SessionStore) List(ctx context.Context, status string) ([]*SessionRecord, error) {
+// sessionListMax 是会话列表一次最多取回的行数。台账累积上万行后，列表页与拓扑
+// 每次刷新都全表读再在 Go 里过滤，这里给它一个上限：SQL 按 id 倒序取最新
+// sessionListMax 行，扫描后回正为 id 升序（前端按升序展示，截断宁可丢最旧的死会话）。
+// 任务视图走 ListByTask，过滤在 SQL 里（命中 idx_sessions_task），同一上限只在
+// 单任务会话超过上限时才截断。
+const sessionListMax = 2000
+
+// sessionListQuery 组装列表 SQL：taskID>0 按 created_by_task 过滤（走
+// idx_sessions_task），status 非空按状态过滤（走 idx_sessions_status），
+// limit<=0 取 sessionListMax。倒序取最新若干行，回正在 list 里做。
+func sessionListQuery(status string, taskID int64, limit int) (string, []any) {
+	if limit <= 0 {
+		limit = sessionListMax
+	}
 	query := `SELECT ` + sessionCols + ` FROM sessions`
 	args := []any{}
-	if status != "" {
-		query += ` WHERE status=$1`
-		args = append(args, status)
+	where := ` WHERE `
+	if taskID > 0 {
+		args = append(args, taskID)
+		query += where + `created_by_task=$` + strconv.Itoa(len(args))
+		where = ` AND `
 	}
-	query += ` ORDER BY id`
+	if status != "" {
+		args = append(args, status)
+		query += where + `status=$` + strconv.Itoa(len(args))
+	}
+	args = append(args, limit)
+	query += ` ORDER BY id DESC LIMIT $` + strconv.Itoa(len(args))
+	return query, args
+}
+
+// list 执行 sessionListQuery 并把倒序结果回正成 id 升序。
+func (s *SessionStore) list(ctx context.Context, status string, taskID int64) ([]*SessionRecord, error) {
+	query, args := sessionListQuery(status, taskID, 0)
 	rows, err := s.d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -200,7 +226,24 @@ func (s *SessionStore) List(ctx context.Context, status string) ([]*SessionRecor
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+// List 取最近 sessionListMax 条（按 id 升序）;status 非空时按状态过滤。
+func (s *SessionStore) List(ctx context.Context, status string) ([]*SessionRecord, error) {
+	return s.list(ctx, status, 0)
+}
+
+// ListByTask 取某任务创建的会话（按 id 升序）;status 非空时再按状态过滤。
+// 过滤落在 SQL（WHERE created_by_task=$1），调用方不再全量读回内存筛。
+func (s *SessionStore) ListByTask(ctx context.Context, taskID int64, status string) ([]*SessionRecord, error) {
+	return s.list(ctx, status, taskID)
 }
 
 // UpdateStatus 更新 alive/dead 状态。

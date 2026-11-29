@@ -5,6 +5,7 @@ package db
 // service 资产落库后写入;planner 注入与 UI 经这里读出。
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 )
@@ -63,36 +64,29 @@ func MergeHoneypotEvidence(existing string, add []string) string {
 	return string(b)
 }
 
-// HoneypotAsset 是 planner 注入用的一行疑似蜜罐资产。
+// HoneypotAsset 是 planner 注入与蜜罐榜用的一行疑似蜜罐资产。
 type HoneypotAsset struct {
-	ID       int64
-	Label    string // url,否则 host:port
-	Score    float64
-	Evidence string // JSON 数组文本
+	ID       int64   `json:"id"`
+	Label    string  `json:"label"` // url,否则 host:port
+	Type     string  `json:"type"`
+	Score    float64 `json:"score"`
+	Evidence string  `json:"evidence"` // JSON 数组文本
 }
 
-// HoneypotAssetsByTask 列出本任务 score>0 的资产,按评分降序,limit<=0 默认 20。
-func (s *AssetStore) HoneypotAssetsByTask(taskID int64, limit int) ([]HoneypotAsset, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	rows, err := s.db.Query(`
-SELECT id, COALESCE(url,''), COALESCE(domain,''), COALESCE(ip,''), port,
+const honeypotSelect = `
+SELECT id, COALESCE(url,''), COALESCE(domain,''), COALESCE(ip,''), port, COALESCE(type,''),
        honeypot_score, COALESCE(honeypot_evidence,'')
-FROM assets
-WHERE $1 = ANY(task_ids) AND honeypot_score > 0
-ORDER BY honeypot_score DESC, id DESC
-LIMIT $2`, taskID, limit)
-	if err != nil {
-		return nil, err
-	}
+FROM assets`
+
+// scanHoneypotRows 消费同一 select 列序的行,组装 label 与结构体。
+func scanHoneypotRows(rows *sql.Rows) ([]HoneypotAsset, error) {
 	defer rows.Close()
 	var out []HoneypotAsset
 	for rows.Next() {
 		var h HoneypotAsset
 		var urlv, domain, ip string
 		var port *int
-		if err := rows.Scan(&h.ID, &urlv, &domain, &ip, &port, &h.Score, &h.Evidence); err != nil {
+		if err := rows.Scan(&h.ID, &urlv, &domain, &ip, &port, &h.Type, &h.Score, &h.Evidence); err != nil {
 			return nil, err
 		}
 		switch {
@@ -113,4 +107,38 @@ LIMIT $2`, taskID, limit)
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// HoneypotAssetsByTask 列出本任务 score>0 的资产,按评分降序,limit<=0 默认 20。
+func (s *AssetStore) HoneypotAssetsByTask(taskID int64, limit int) ([]HoneypotAsset, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	// $1 = ANY(task_ids) 走 idx_av2_task_ids(GIN);评分条件与排序走 schema.sql 末尾
+	// 的 idx_av2_honeypot_score 部分索引,不需要回 assets 全表扫。
+	rows, err := s.db.Query(honeypotSelect+`
+WHERE $1 = ANY(task_ids) AND honeypot_score > 0
+ORDER BY honeypot_score DESC, id DESC
+LIMIT $2`, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanHoneypotRows(rows)
+}
+
+// HoneypotTopAssets 列出全库 score>0 的资产,按评分降序,供总览蜜罐榜使用
+// (不受资产分页上限影响);limit<=0 默认 20。
+func (s *AssetStore) HoneypotTopAssets(limit int) ([]HoneypotAsset, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	// 只扫命中行并直接按评分倒序取前 N 条:靠 idx_av2_honeypot_score 部分索引。
+	rows, err := s.db.Query(honeypotSelect+`
+WHERE honeypot_score > 0
+ORDER BY honeypot_score DESC, id DESC
+LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanHoneypotRows(rows)
 }

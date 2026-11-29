@@ -969,10 +969,22 @@ CREATE TABLE IF NOT EXISTS conversations (
     title          TEXT NOT NULL DEFAULT '',
     llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     pinned_at      TIMESTAMPTZ,
+    -- 数据体积记账(见 db/conversation.go 的 5GB 硬限):data_bytes 是该对话全部大文本
+    -- (活动 detail/summary 等 + 关联 llm_records 的请求/响应报文)的 octet_length 之和,
+    -- 每次追加步骤后由 AppendConvActivityEnforced 重算。trimmed_activities 是累计裁掉
+    -- 的活动数,trim_overflow=单条过大(删无可删仍超限、于是保留最新一条)的标记。
+    data_bytes         BIGINT  NOT NULL DEFAULT 0,
+    trimmed_activities BIGINT  NOT NULL DEFAULT 0,
+    trim_overflow      BOOLEAN NOT NULL DEFAULT false,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+-- 补旧库:体积记账三列(只加列,不动既有数据;默认值让老对话从 0 起算、随新写入滚动)。
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS data_bytes BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS trimmed_activities BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS trim_overflow BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_conversations_data_bytes ON conversations(data_bytes DESC);
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1122,6 +1134,11 @@ CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status, created_at DESC);
 -- 「按资产」视图靠 asset_ids @> '[<id>]' 反查发现,没有这个 GIN 索引就是全表扫。
 CREATE INDEX IF NOT EXISTS idx_findings_asset_ids ON findings USING GIN(asset_ids jsonb_path_ops);
+-- 任务详情「发现」页固定 任务+状态 两条等值过滤,再按 created_at DESC 取页(db/findings.go
+-- where() 的 f.task_id=$n / f.status=$n + ORDER BY f.created_at DESC LIMIT)。只有
+-- (task_id, created_at) 索引时得沿整任务的发现倒序扫、逐行丢非目标状态,补上状态列可直接定位。
+CREATE INDEX IF NOT EXISTS idx_findings_task_status_time ON findings(task_id, status, created_at DESC)
+    WHERE task_id IS NOT NULL;
 
 -- 手动复测属于独立会话；结论与原漏洞处置状态分开保存。
 CREATE TABLE IF NOT EXISTS finding_retests (
@@ -1354,3 +1371,8 @@ CREATE INDEX IF NOT EXISTS idx_tunnels_state ON tunnels(state);
 -- honeypot_evidence: 命中签名证据,JSON 数组文本(如 ["cowrie_default_ssh_banner(Cowrie, 0.99)"]),合并去重。
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_score REAL NOT NULL DEFAULT 0;
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS honeypot_evidence TEXT NOT NULL DEFAULT '';
+
+-- 蜜罐榜与 planner 注入都只取 honeypot_score>0 并按评分倒序取前 N 行(db/honeypot.go
+-- HoneypotTopAssets / HoneypotAssetsByTask)。索引必须建在列新增之后;部分索引只装命中行,
+-- 免掉 assets 全表扫 + 全量排序。
+CREATE INDEX IF NOT EXISTS idx_av2_honeypot_score ON assets(honeypot_score DESC) WHERE honeypot_score > 0;

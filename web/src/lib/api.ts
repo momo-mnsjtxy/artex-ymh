@@ -30,6 +30,11 @@ import type {
   CoverageAssetRefs,
   CoverageGraphData,
   Credential,
+  CveDetail,
+  CveFeedState,
+  CveReference,
+  CveSummary,
+  CveSyncFeedResult,
   DailyTokenBucket,
   DeleteTaskOptions,
   DeleteTaskResult,
@@ -199,6 +204,15 @@ export async function sseUrl(path: string): Promise<string> {
   return `${base}${path}${sep}ticket=${encodeURIComponent(ticket)}`;
 }
 
+// HoneypotAsset mirrors db.HoneypotAsset: one scored asset from the honeypot board.
+export type HoneypotAsset = {
+  id: number;
+  label: string;
+  type: string;
+  score: number;
+  evidence: string;
+};
+
 const get = <T>(p: string) => http<T>(p);
 const post = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
@@ -214,6 +228,49 @@ const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
 // 内网作战页四个列表的 ?task_id= 过滤参数(空 = 全局视图)。
 const taskQuery = (taskId?: string) => (taskId ? `?task_id=${encodeURIComponent(taskId)}` : "");
+
+// ---- CVE DTO 归一 ----
+// 后端把未填的分数/时间 omitempty、references 是对象、列表叫 records、状态叫 feeds，
+// 这里一次性摊平成页面要用的形状，调用点不必各写兼容分支。
+type CveRawSummary = Partial<CveSummary> & { id: string };
+type CveRawPage = { items?: CveRawSummary[]; records?: CveRawSummary[]; total?: number };
+type CveRawReference = string | CveReference;
+type CveRawDetail = Omit<CveRawSummary, "references"> & {
+  cvss_vector?: string;
+  references?: CveRawReference[];
+  synced_at?: string;
+  updated_at?: string;
+};
+type CveRawStatus = { feeds?: CveFeedState[]; feed_states?: CveFeedState[]; enabled?: boolean; running?: boolean };
+type CveRawSync = { ok?: boolean; rows?: number; results?: CveSyncFeedResult[] };
+
+const normCveReference = (raw: CveRawReference): CveReference => (typeof raw === "string" ? { url: raw } : raw);
+
+// severityOf 兜底：后端 cvss_severity 是 omitempty，缺省时按分数回推，避免高分条目只显示分数没有定级。
+const severityOf = (score: number, raw?: string): CveSummary["cvss_severity"] => {
+  if (raw) return raw as CveSummary["cvss_severity"];
+  if (score >= 9) return "critical";
+  if (score >= 7) return "high";
+  if (score >= 4) return "medium";
+  return score > 0 ? "low" : "";
+};
+
+const normCveSummary = (raw: CveRawSummary): CveSummary => ({
+  id: raw.id,
+  published: raw.published ?? "",
+  cvss_score: raw.cvss_score ?? 0,
+  cvss_severity: severityOf(raw.cvss_score ?? 0, raw.cvss_severity),
+  status: raw.status ?? "",
+  description: raw.description ?? "",
+  products: arr(raw.products),
+});
+
+const normCveDetail = (raw: CveRawDetail): CveDetail => ({
+  ...normCveSummary(raw),
+  cvss_vector: raw.cvss_vector ?? "",
+  references: arr(raw.references).map(normCveReference),
+  synced_at: raw.synced_at ?? raw.updated_at ?? "",
+});
 
 // findingFilterParams 把发现页的筛选条件序列化成 query string。列表 / 分组 /
 // 资产树 / 导出共用同一份,新增筛选项只改这里(后端也只解析这一份)。
@@ -473,6 +530,10 @@ export const api = {
     get<{ count: number; total: number; assets: Asset[] }>(
       `/assets?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}&limit=${limit}&offset=${offset}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
+  // Global honeypot leaderboard: the backend filters honeypot_score>0 and sorts by
+  // score, so the dashboard never sees only an arbitrary page of /assets.
+  honeypotAssets: (limit = 200) =>
+    get<{ assets: HoneypotAsset[] }>(`/assets/honeypot?limit=${limit}`).then((r) => arr(r.assets)),
   assetCounts: (taskId = "") =>
     get<Record<string, number>>(`/assets/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
   deleteAssets: (ids: number[]) =>
@@ -1258,4 +1319,44 @@ export const api = {
   teardownTunnel: (id: string) => post<{ ok: boolean }>(`/tunnels/${encodeURIComponent(id)}/teardown`),
   credentials: (taskId?: string) =>
     get<{ items: Credential[] }>(`/credentials${taskQuery(taskId)}`).then((r) => arr(r.items)),
+  // ---- CVE 知识库 ----
+  // 后端返回 {records,total}（老契约叫 items），列表/匹配都在这里归一成 items。
+  cveList: (q: { q?: string; severity?: string; limit?: number; offset?: number }) => {
+    const sp = new URLSearchParams();
+    if (q.q?.trim()) sp.set("q", q.q.trim());
+    if (q.severity && q.severity !== "all") sp.set("severity", q.severity);
+    if (q.limit) sp.set("limit", String(q.limit));
+    if (q.offset) sp.set("offset", String(q.offset));
+    return get<CveRawPage>(`/cve?${sp}`).then((r) => ({
+      items: arr(r.items ?? r.records).map(normCveSummary),
+      total: r.total ?? 0,
+    }));
+  },
+  cve: (id: string) => get<CveRawDetail>(`/cve/${encodeURIComponent(id)}`).then(normCveDetail),
+  // 后端字段是 feeds / running。
+  cveStatus: () =>
+    get<CveRawStatus>("/cve/status").then((r) => ({
+      enabled: r.enabled ?? true,
+      running: r.running ?? false,
+      feed_states: arr(r.feed_states ?? r.feeds),
+    })),
+  // 后端的失败也是 200（ok=false + 逐源 error），这里摊平成一条 error 供 toast 用。
+  cveSync: () =>
+    post<CveRawSync>("/cve/sync").then((r) => {
+      const results = arr(r.results);
+      const rows = r.rows ?? 0;
+      const failed = results.filter((item) => item.error);
+      return {
+        ok: r.ok ?? !failed.length,
+        fetched: rows,
+        upserted: rows,
+        error: failed.length ? failed.map((item) => `${item.feed}: ${item.error}`).join("；") : undefined,
+        results,
+      };
+    }),
+  // 按主机名/IP 子串反查受影响 CVE。
+  cveMatch: (host: string) =>
+    get<CveRawPage>(`/cve/match?host=${encodeURIComponent(host)}`).then((r) =>
+      arr(r.items ?? r.records).map(normCveSummary),
+    ),
 };

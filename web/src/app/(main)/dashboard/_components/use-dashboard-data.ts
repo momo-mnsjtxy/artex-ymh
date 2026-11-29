@@ -8,7 +8,8 @@ const readTasks = () => api.tasks().then((response) => response.tasks);
 const readActivity = () => api.activity(undefined, { limit: 30 }).then((response) => response.items);
 const readTraffic = () => api.traffic(0, 50).then((response) => response.exchanges ?? []);
 const readUsage = () => api.usageStats(365);
-const readAssets = () => api.assets("", 200, 0).then((response) => response.assets);
+// 蜜罐榜走后端排序,不依赖 /assets 的一页切片。
+const readHoneypotAssets = () => api.honeypotAssets(200);
 
 // Each resource keeps its last successful snapshot and has at most one request in flight.
 function useDashboardSource<T>(read: () => Promise<T>, interval: number) {
@@ -48,7 +49,7 @@ export function useDashboardData() {
   const usageStats = useDashboardSource(readUsage, 15000);
   const sessions = useDashboardSource(api.shellSessions, 5000);
   const tunnels = useDashboardSource(api.tunnels, 5000);
-  const assets = useDashboardSource(readAssets, 15000);
+  const assets = useDashboardSource(readHoneypotAssets, 15000);
   return {
     tasks: tasks ?? [],
     tasksLoaded: tasks !== null,
@@ -67,6 +68,7 @@ export function useDashboardData() {
     sessionsLoaded: sessions !== null,
     tunnels: tunnels ?? [],
     tunnelsLoaded: tunnels !== null,
+    // assets 现在只有蜜罐榜数据(后端按评分降序),不再是 /assets 的一页。
     assets: assets ?? [],
     assetsListLoaded: assets !== null,
   };

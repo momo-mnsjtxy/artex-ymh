@@ -960,6 +960,343 @@ function parseBody(body?: BodyInit | null): Record<string, unknown> {
   }
 }
 
+// ── CVE 知识库 ──
+// 20 条样例覆盖 critical / high / medium / low 与未评分；产品串用于主机匹配演示。
+interface MockCve {
+  id: string;
+  published: string;
+  cvss_score: number;
+  cvss_severity: "" | "critical" | "high" | "medium" | "low";
+  status: string;
+  description: string;
+  cvss_vector: string;
+  products: string[];
+  references: string[];
+}
+
+const mockCveFeeds = [
+  { feed: "NVD", last_ok_at: "2026-11-29T01:12:00Z", last_attempt_at: "2026-11-29T01:12:00Z", rows: 18422, error: "" },
+  {
+    feed: "CISA KEV",
+    last_ok_at: "2026-11-28T22:40:00Z",
+    last_attempt_at: "2026-11-29T01:12:04Z",
+    rows: 1109,
+    error: "",
+  },
+  {
+    feed: "GitHub Advisory",
+    last_ok_at: "2026-11-28T19:05:00Z",
+    last_attempt_at: "2026-11-29T01:12:09Z",
+    rows: 3021,
+    error: "上游 502，已连续失败 3 次，将在 15 分钟后重试",
+  },
+];
+
+const mockCveList: MockCve[] = [
+  {
+    id: "CVE-2024-3094",
+    published: "2024-03-29T18:00:00Z",
+    cvss_score: 10,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "xz-utils 5.6.0 / 5.6.1 的 liblzma 被植入后门：上游 tarball 中的构建脚本篡改了 ifunc 解析链，使 liblzma 在满足特定条件时劫持 OpenSSH 的 RSA 验签，攻击者可持私钥直连 sshd 执行任意命令。发行版自编译的包不受影响。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+    products: ["xz-utils 5.6.1", "xz-utils 5.6.0", "openssh 9.6p1"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-3094",
+      "https://tukaani.org/xz-backdoor/",
+      "https://www.openwall.com/lists/oss-security/2024/03/29/4",
+    ],
+  },
+  {
+    id: "CVE-2024-21762",
+    published: "2024-02-09T09:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "FortiOS SSL-VPN 出界写：未认证的远程攻击者可向 sslvpnd 发送特制请求越界写入，进而执行任意代码。已在野利用，暴露在公网的 SSL-VPN 门户应优先处置。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["fortios 7.4.1", "fortiproxy 7.2.8", "fortigate 60f"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-21762", "https://www.fortiguard.com/psirt/FG-IR-24-015"],
+  },
+  {
+    id: "CVE-2023-48795",
+    published: "2023-12-18T17:00:00Z",
+    cvss_score: 5.9,
+    cvss_severity: "medium",
+    status: "new",
+    description:
+      "Terrapin 攻击：SSH 传输层在 strict-kex 协商下可被中间人截断扩展协商报文，从而降级算法并擦除若干握手消息。影响 OpenSSH、PuTTY、Paramiko 等多个实现。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N",
+    products: ["openssh 9.4", "putty 0.80", "paramiko 3.4.0"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2023-48795", "https://terrapin-attack.com/"],
+  },
+  {
+    id: "CVE-2024-23897",
+    published: "2024-01-24T15:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "Jenkins CLI 的 args4j 把以 @ 开头的参数当作文件路径读取，未认证用户经 /cli 可读取控制器上的任意文件（含 secrets），进而导致 RCE。默认开启 CLI over HTTP 的实例全部受影响。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["jenkins 2.441", "jenkins lts 2.426.2"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-23897",
+      "https://www.jenkins.io/security/advisory/2024-01-24/",
+    ],
+  },
+  {
+    id: "CVE-2024-1709",
+    published: "2024-02-20T14:00:00Z",
+    cvss_score: 10,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "ScreenConnect（ConnectWise）认证绕过：访问特制安装端点即可重置管理员口令并创建高权限账户，随后可利用扩展上传直接落地 webshell。勒索团伙已批量利用。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+    products: ["screenconnect 23.9.7", "connectwise control 22.4"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-1709",
+      "https://www.connectwise.com/company/trust/advisories",
+    ],
+  },
+  {
+    id: "CVE-2024-3400",
+    published: "2024-04-12T06:00:00Z",
+    cvss_score: 10,
+    cvss_severity: "critical",
+    status: "new",
+    description:
+      "PAN-OS GlobalProtect 特性存在命令注入：未认证攻击者向 /ssl-vpn/hipreport.esp 提交构造的 Cookie 即可写入任意文件并以 root 执行，可完全接管防火墙。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+    products: ["pan-os 11.1.1", "pan-os 10.2.9", "globalprotect 6.0"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-3400",
+      "https://security.paloaltonetworks.com/CVE-2024-3400",
+    ],
+  },
+  {
+    id: "CVE-2024-27316",
+    published: "2024-04-04T18:00:00Z",
+    cvss_score: 7.5,
+    cvss_severity: "high",
+    status: "new",
+    description:
+      "Apache HTTP Server 2.4.59 之前的 HTTP/2 实现未限制 CONTINUATION 帧数量，可被用于内存耗尽型拒绝服务；单连接即足以打满 worker 的缓冲区。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    products: ["apache httpd 2.4.58", "apache httpd 2.4.57"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-27316",
+      "https://httpd.apache.org/security/vulnerabilities_24.html",
+    ],
+  },
+  {
+    id: "CVE-2024-1086",
+    published: "2024-01-31T12:00:00Z",
+    cvss_score: 7.8,
+    cvss_severity: "high",
+    status: "triaged",
+    description:
+      "Linux 内核 netfilter nf_tables 释放后重用：本地用户可借不当的双重释放提权到 root，主流发行版内核均在影响范围，利用代码已公开。",
+    cvss_vector: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    products: ["linux-kernel 6.7", "linux-kernel 5.15.0", "debian 12"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-1086",
+      "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+    ],
+  },
+  {
+    id: "CVE-2024-28085",
+    published: "2024-03-27T15:00:00Z",
+    cvss_score: 7.8,
+    cvss_severity: "high",
+    status: "new",
+    description:
+      "util-linux wall 未过滤转义序列：同机任意用户可向其他终端的 wall 输出注入 ANSI 序列，伪造 sudo 提示骗取口令，亦可覆盖剪贴板。",
+    cvss_vector: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    products: ["util-linux 2.39.3", "ubuntu 22.04"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-28085"],
+  },
+  {
+    id: "CVE-2024-27198",
+    published: "2024-03-04T16:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "JetBrains TeamCity 认证绕过：未认证者经 /app/rest 上带 ;.jsp 后缀的路径可绕过鉴权，直接创建管理员账号并接管 CI，具备供应链投毒价值。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["teamcity 2023.11.1", "teamcity 2023.05"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-27198",
+      "https://www.jetbrains.com/privacy-security/issues-fixed/",
+    ],
+  },
+  {
+    id: "CVE-2024-28849",
+    published: "2024-03-25T10:00:00Z",
+    cvss_score: 6.5,
+    cvss_severity: "medium",
+    status: "new",
+    description:
+      "follow-redirects 在跨域重定向时未剥离 Authorization 头，凭据可能被转发到第三方主机，影响 Node.js 侧出站请求链路。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+    products: ["follow-redirects 1.15.4", "node.js 20.11"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-28849"],
+  },
+  {
+    id: "CVE-2024-2961",
+    published: "2024-04-17T20:00:00Z",
+    cvss_score: 8.8,
+    cvss_severity: "high",
+    status: "triaged",
+    description:
+      "glibc iconv 的 ISO-2022-CN-EXT 转换器存在出界写：可借 PHP 的 iconv/filter 把任意 4 字节写到堆上，进而实现 RCE。php-fpm 场景危害最大。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
+    products: ["glibc 2.39", "php 8.3.4", "php-fpm 8.2"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-2961",
+      "https://www.openwall.com/lists/oss-security/2024/04/17/3",
+    ],
+  },
+  {
+    id: "CVE-2024-20353",
+    published: "2024-04-24T18:00:00Z",
+    cvss_score: 8.6,
+    cvss_severity: "high",
+    status: "new",
+    description:
+      "Cisco ASA / FTD 的 WebVPN 服务在处理 HTTPS 会话时异常终止，未认证远程攻击者可反复触发导致设备重载，形成持续性拒绝服务。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:H",
+    products: ["cisco asa 9.18.2", "cisco ftd 7.2.5", "anyconnect 4.10"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-20353",
+      "https://sec.cloudapps.cisco.com/security/center/publicationListing.x",
+    ],
+  },
+  {
+    id: "CVE-2024-24919",
+    published: "2024-05-28T16:00:00Z",
+    cvss_score: 8.6,
+    cvss_severity: "high",
+    status: "triaged",
+    description:
+      "Check Point Security Gateway 信息泄露：开启 IPSec VPN / 移动访问 blades 时，未认证者可读取设备上含本地账户哈希的任意文件，随后可能借旧凭据横向。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+    products: ["checkpoint quantum 81.10", "checkpoint gaia r81"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-24919",
+      "https://support.checkpoint.com/results/sk/sk182336",
+    ],
+  },
+  {
+    id: "CVE-2024-4577",
+    published: "2024-06-07T12:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "PHP CGI 在 Windows 下的参数解析缺陷：Best-Fit 映射会把软连字符等字符转成 ?，绕过 CVE-2012-1823 的修补，实现未认证 RCE。中文/日文区域的 XAMPP 部署是重灾区。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["php 8.3.6", "xampp 8.2.12", "php-cgi 8.1"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-4577",
+      "https://devco.re/blog/2024/06/07/php-cgi-windows-partition-rce/",
+    ],
+  },
+  {
+    id: "CVE-2024-6387",
+    published: "2024-07-01T09:00:00Z",
+    cvss_score: 8.1,
+    cvss_severity: "high",
+    status: "triaged",
+    description:
+      "OpenSSH 的 sshd 在 SIGALRM 处理路径上存在信号竞争，未认证远程攻击者可反复触发竞态最终以 root 执行任意代码（regreSSHion）。默认 LoginGraceTime 下窗口很大。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["openssh 9.8p1", "openssh 8.9p1", "ubuntu 24.04"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2024-6387",
+      "https://www.qualys.com/2024/07/01/cve-2024-6387/regresshion.txt",
+    ],
+  },
+  {
+    id: "CVE-2024-40711",
+    published: "2024-09-05T17:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "new",
+    description:
+      "Veeam Backup & Replication 的反序列化缺陷：未认证者向 Veeam.Backup.Service 发包即可执行任意代码，勒索团伙在其后紧接数据窃取与加密。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["veeam backup 12.1.2", "veeam agent 6.1"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-40711", "https://www.veeam.com/kb4649"],
+  },
+  {
+    id: "CVE-2024-38063",
+    published: "2024-08-13T16:00:00Z",
+    cvss_score: 9.8,
+    cvss_severity: "critical",
+    status: "triaged",
+    description:
+      "Windows TCP/IP 栈的 IPv6 报文整数下溢：未认证远程攻击者可发送特制分片包触发越界写并取得内核 RCE。启用 IPv6 的主机均受影响。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    products: ["windows server 2022", "windows 11 23h2"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-38063"],
+  },
+  {
+    id: "CVE-2023-44487",
+    published: "2023-10-10T14:00:00Z",
+    cvss_score: 7.5,
+    cvss_severity: "high",
+    status: "triaged",
+    description:
+      "HTTP/2 Rapid Reset：客户端发起请求后立刻 RST_STREAM 即可低价制造大量并发流，用少量连接打满服务端资源。nginx、Envoy、Go 标准库等均需升级。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    products: ["nginx 1.25.3", "envoy 1.28.0", "golang 1.21"],
+    references: [
+      "https://nvd.nist.gov/vuln/detail/CVE-2023-44487",
+      "https://www.cloudflare.com/learning/ddos/http2-rapid-reset-attack/",
+    ],
+  },
+  {
+    id: "CVE-2024-30203",
+    published: "2024-04-10T08:00:00Z",
+    cvss_score: 4.3,
+    cvss_severity: "low",
+    status: "ignored",
+    description:
+      "WordPress 核心在未登录评论场景下的开放重定向：需用户交互，且落地域受限，通常作为钓鱼链的一环而非独立入口。",
+    cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N",
+    products: ["wordpress 6.4.3", "wordpress 6.4"],
+    references: ["https://nvd.nist.gov/vuln/detail/CVE-2024-30203"],
+  },
+];
+const mockCves = [...mockCveList].sort((a, b) => Number(b.published) - Number(a.published));
+
+const mockCveSummary = (cve: MockCve) => ({
+  id: cve.id,
+  published: cve.published,
+  cvss_score: cve.cvss_score,
+  cvss_severity: cve.cvss_severity,
+  status: cve.status,
+  description: cve.description,
+  products: cve.products,
+});
+
+// 主机匹配：主机串与 id / 描述 / 产品串做子串命中（不区分大小写）。
+const mockCveMatchHost = (host: string) => {
+  const needle = host.trim().toLowerCase();
+  if (!needle) return [];
+  const hits = mockCves.filter((cve) =>
+    `${cve.id} ${cve.description} ${cve.products.join(" ")}`.toLowerCase().includes(needle),
+  );
+  // 同一主机往往命中一整代产品，取最高分前 8 条即可。
+  return hits.sort((a, b) => b.cvss_score - a.cvss_score).slice(0, 8);
+};
+
 export async function mockHandle<T>(method: string, rawPath: string, body?: BodyInit | null): Promise<T> {
   advanceMockRetests();
   await delay();
@@ -1152,6 +1489,19 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         last_check: ago(132),
       },
       {
+        // 故意混一条 active：后端状态机并不产出该值，宽口径会多算它一条。
+        id: "tn-206",
+        task_id: 1,
+        kind: "socks",
+        state: "active",
+        listen_host: "127.0.0.1",
+        listen_port: 11080,
+        target_host: "10.10.10.30",
+        target_port: 8443,
+        via_session_id: "sh-1003",
+        last_check: ago(24),
+      },
+      {
         id: "tn-203",
         task_id: 1,
         kind: "portfwd",
@@ -1192,8 +1542,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const tunnelTask = mockNumericTaskID(q);
     return { items: tunnelTask ? tunnels.filter((t) => t.task_id === tunnelTask) : tunnels };
   }
-  // 凭据台账：source 文案里带宿主 IP，前端按 hostIp 子串过滤（credentialMatchesHost）。
-  // 部分凭据指向别的主机，过滤命中时才能看出台账确实收窄。
+  // 凭据台账：host_asset_id 是后端权威归属字段（credentialMatchesHost 首选它判宿主，其次 domain，
+  // source 仅兜底）。mock 拓扑节点 id 即主机 IP，故这里用 IP 字符串填 host_asset_id 与之对齐。
+  // cr-304/305 指向别的主机，过滤命中时才能看出台账确实收窄。
   if (path === "/credentials" && m === "GET") {
     const base = Date.now();
     const ago = (seconds: number) => new Date(base - seconds * 1000).toISOString();
@@ -1204,6 +1555,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         username: "wp_shop",
         domain: "203.0.113.10",
         secret_masked: "Wp!9********3dF",
+        host_asset_id: "203.0.113.10",
         source: "203.0.113.10 /upload/pic 落地后从 .conf.php 同目录 config.php 读出",
         verified: true,
         created_at: ago(3600),
@@ -1215,6 +1567,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         username: "svc_backup",
         domain: "ACME",
         secret_masked: "Bk#2024********",
+        host_asset_id: "203.0.113.10",
         source: "203.0.113.10 主机上 admin.acme.com 会话导出的凭据管理器条目",
         verified: false,
         created_at: ago(26400),
@@ -1226,6 +1579,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         username: "jenkins",
         domain: "10.10.10.20",
         secret_masked: "Jk!d8********x9",
+        host_asset_id: "10.10.10.20",
         source: "10.10.10.20:8080 Jenkins credentials.xml 解密",
         verified: true,
         created_at: ago(120),
@@ -1237,6 +1591,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         username: "administrator",
         domain: "CORP",
         secret_masked: "Pa$$w0rd********",
+        host_asset_id: "198.51.100.20",
         source: "198.51.100.20 域管进程 echo 抓取",
         verified: true,
         created_at: ago(5400),
@@ -1248,6 +1603,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         username: "root",
         domain: "172.16.8.5",
         secret_masked: "r00t#********",
+        host_asset_id: "172.16.8.5",
         source: "172.16.8.5 /etc/shadow 离线爆破命中",
         verified: false,
         created_at: ago(90000),
@@ -1753,6 +2109,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── assets ──
   if (path === "/assets/counts") return mockAssetCounts(q.get("task_id"));
+  // 全库蜜罐榜(与 server 的 /assets/honeypot 对齐):score>0 按分数降序。
+  if (path === "/assets/honeypot") {
+    const limit = Number(q.get("limit") ?? 20) || 20;
+    const assets = mockAssets
+      .filter((asset) => (asset.honeypot_score ?? 0) > 0)
+      .sort((a, b) => (b.honeypot_score ?? 0) - (a.honeypot_score ?? 0))
+      .slice(0, Math.min(limit, 200))
+      .map((asset) => ({
+        id: asset.id,
+        label: asset.url || (asset.port ? `${asset.domain || asset.ip}:${asset.port}` : asset.domain || asset.ip),
+        type: asset.type,
+        score: asset.honeypot_score ?? 0,
+        evidence: asset.honeypot_evidence ?? "",
+      }));
+    return { assets };
+  }
   if (path === "/assets" && m === "GET") {
     const type = q.get("type") ?? "";
     const taskID = q.get("task_id");
@@ -2549,6 +2921,61 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg.at(-1) === "side-questions") {
     if (m === "GET") return { items: [], current: null, next_cursor: 0, snapshot: null };
     if (m === "POST") throw new Error("演示模式不支持旁路提问");
+  }
+
+  // ── CVE 知识库 ──
+  if (path === "/cve/status" && m === "GET")
+    return { feeds: mockCveFeeds, enabled: true, running: false, interval_seconds: 86400 };
+  if (path === "/cve/sync" && m === "POST") {
+    // 一轮同步成功后，各源的「上次错误」清空、行数累加。
+    const now = new Date().toISOString();
+    for (const feed of mockCveFeeds) {
+      feed.last_attempt_at = now;
+      feed.last_ok_at = now;
+      feed.error = "";
+      feed.rows += 6;
+    }
+    return {
+      ok: true,
+      rows: 18,
+      results: mockCveFeeds.map((feed) => ({
+        feed: feed.feed,
+        rows: 6,
+        not_modified: false,
+        duration_ms: 820,
+      })),
+    };
+  }
+  if (path === "/cve/match" && m === "GET") {
+    const host = q.get("host") ?? "";
+    const records = mockCveMatchHost(host).map(mockCveSummary);
+    return { host, asset: "", terms: [host], count: records.length, records };
+  }
+  if (path === "/cve" && m === "GET") {
+    const needle = (q.get("q") ?? "").trim().toLowerCase();
+    const severity = q.get("severity") ?? "";
+    const limit = Math.min(Math.max(Number(q.get("limit")) || 20, 1), 100);
+    const offset = Math.max(Number(q.get("offset")) || 0, 0);
+    const list = mockCves.filter((cve) => {
+      if (severity && cve.cvss_severity !== severity) return false;
+      if (!needle) return true;
+      return `${cve.id} ${cve.description} ${cve.products.join(" ")}`.toLowerCase().includes(needle);
+    });
+    return {
+      records: list.slice(offset, offset + limit).map(mockCveSummary),
+      total: list.length,
+      limit,
+      offset,
+    };
+  }
+  if (seg[0] === "cve" && seg.length === 2 && m === "GET") {
+    const cve = mockCves.find((item) => item.id === decodeURIComponent(seg[1]));
+    if (!cve) throw new Error("CVE 不存在");
+    return {
+      ...cve,
+      references: cve.references.map((url) => ({ url, source: "vendor" })),
+      synced_at: "2026-11-29T01:12:00Z",
+    };
   }
 
   // ── 写操作兜底：成功但不落库 ──

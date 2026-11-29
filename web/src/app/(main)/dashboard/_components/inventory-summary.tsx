@@ -6,7 +6,8 @@ import { ActivityIcon, ArrowUpRightIcon, BugIcon, NetworkIcon, ShieldCheckIcon }
 
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import type { Asset, InterceptPending, LLMProfile, Settings, Stats, TrafficExchange } from "@/lib/types";
+import type { HoneypotAsset } from "@/lib/api";
+import type { InterceptPending, LLMProfile, Settings, Stats, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -27,9 +28,9 @@ const ASSET_COLORS: Record<string, string> = {
   endpoint: "bg-success",
 };
 
-function assetLabel(asset: Asset): string {
-  const candidates = [asset.app_name, asset.url, asset.domain, asset.ip, asset.bundle_id];
-  return candidates.find((value) => value?.trim()) ?? `资产 #${asset.id}`;
+// 后端已组装好 label(url 或 host:port),空值兜底成 id。
+function assetLabel(asset: HoneypotAsset): string {
+  return asset.label.trim() || `资产 #${asset.id}`;
 }
 
 function statusColor(code: number): string {
@@ -77,7 +78,7 @@ export function InventorySummary({
   pending,
 }: {
   assetCounts: Record<string, number>;
-  assets: Asset[];
+  assets: HoneypotAsset[]; // 后端蜜罐榜(score>0,已按评分降序),非资产分页
   assetsListLoaded: boolean;
   traffic: TrafficExchange[];
   stats: Stats | null;
@@ -97,14 +98,15 @@ export function InventorySummary({
 
   const assetMax = assetByType[0]?.[1] ?? 1;
 
-  // 蜜罐标记：score≥0.9 记蜜罐，0<score<0.9 记疑似，只列评分最高的 5 条。
-  const honeypotAssets = React.useMemo(() => assets.filter((asset) => (asset.honeypot_score ?? 0) > 0), [assets]);
-  const honeypotCount = honeypotAssets.filter((asset) => (asset.honeypot_score ?? 0) >= 0.9).length;
-  const suspiciousCount = honeypotAssets.length - honeypotCount;
-  const topHoneypots = React.useMemo(
-    () => [...honeypotAssets].sort((a, b) => (b.honeypot_score ?? 0) - (a.honeypot_score ?? 0)).slice(0, 5),
-    [honeypotAssets],
-  );
+  // 蜜罐标记：score≥0.9 记蜜罐，0<score<0.9 记疑似。后端已按评分降序返回，
+  // 本地排序只在顺序缺失时兜底（不再靠 /assets 的一页切片）。
+  const honeypotCount = assets.filter((asset) => asset.score >= 0.9).length;
+  const suspiciousCount = assets.length - honeypotCount;
+  const topHoneypots = React.useMemo(() => {
+    const list = assets.filter((asset) => asset.score > 0);
+    const ordered = list.every((asset, i) => i === 0 || list[i - 1].score >= asset.score);
+    return (ordered ? list : [...list].sort((a, b) => b.score - a.score)).slice(0, 5);
+  }, [assets]);
 
   // traffic status code breakdown
   const trafficByCodes = React.useMemo(() => {
@@ -179,7 +181,7 @@ export function InventorySummary({
           {assetsListLoaded && topHoneypots.length > 0 && (
             <div className="flex flex-col gap-1.5">
               {topHoneypots.map((asset) => {
-                const score = asset.honeypot_score ?? 0;
+                const score = asset.score;
                 const high = score >= 0.9;
                 return (
                   <div key={asset.id} className="flex items-center gap-1.5 text-[10px]">
@@ -191,7 +193,7 @@ export function InventorySummary({
                     >
                       {high ? "蜜罐" : "疑似"}
                     </span>
-                    <span className="min-w-0 flex-1 truncate font-mono" title={asset.honeypot_evidence ?? undefined}>
+                    <span className="min-w-0 flex-1 truncate font-mono" title={asset.evidence || undefined}>
                       {assetLabel(asset)}
                     </span>
                     <span className="shrink-0 text-muted-foreground">
