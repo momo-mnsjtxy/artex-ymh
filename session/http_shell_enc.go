@@ -74,6 +74,10 @@ type encTransport struct {
 	url    string
 	key    []byte
 	client *http.Client
+	// 目标侧出站指纹,由 NewEncShell 从 HTTPShell 抄来(agent/fingerprint.go):
+	// 加密马请求与明文马同一 UA 源,目标只看到一种客户端。
+	ua  string
+	hdr map[string]string
 
 	mu   sync.RWMutex
 	mode string // "" 未锁存;"gcm" / "cbc"
@@ -256,7 +260,7 @@ func (t *encTransport) doOnce(ctx context.Context, req encRequest, mode string, 
 		return nil, opError("http", "构造请求失败: %v", err)
 	}
 	hreq.Header.Set("Content-Type", "text/plain")
-	hreq.Header.Set("User-Agent", "Mozilla/5.0 (ARTEX)")
+	applyFingerprint(hreq, t.ua, t.hdr)
 	resp, err := t.client.Do(hreq)
 	if err != nil {
 		return nil, opError("http", "HTTP 请求失败（目标不可达/超时/连接重置）: %v", err)
@@ -365,7 +369,7 @@ func NewEncShell(shellURL, lang, keyB64 string) (*HTTPShell, error) {
 		return nil, err
 	}
 	s.kind = "http_" + lang + "enc"
-	s.enc = &encTransport{url: s.url, key: key, client: s.client}
+	s.enc = &encTransport{url: s.url, key: key, client: s.client, ua: s.ua, hdr: s.hdr}
 	return s, nil
 }
 

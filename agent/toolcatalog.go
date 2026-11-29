@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 
+	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -38,8 +40,10 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// cancel_intent 不在 PlannerTools()(tools.go)里——它是 planner 装配层
 		// (Plan 的 capFrontierTools)追加的工具;seed 这里补上,DB 绑定才覆盖 planner,
 		// 运行时 ToolResolve 才不会把它从 planner 的工具列表里丢掉。
-		"planner":   append(ts.PlannerTools(), ts.cancelIntentTool()),
-		"worker":    ts.WorkerTools(),
+		// cleanup_agent_data 同样不在 PlannerTools()：它是磁盘治理工具，只给规划侧
+		// （收尾时清失败 run 的残留）。seed 补上，DB 绑定才覆盖 planner。
+		"planner": append(ts.PlannerTools(), ts.cancelIntentTool(), ts.cleanupAgentDataTool()),
+		"worker":  ts.WorkerTools(),
 		// goals（目标拆解器）默认绑 set_goals + set_constraints：靠它们把拆出的目标、
 		// 抽出的操作约束写进库。与 mainagent 共用同一受管工具，web 端可改描述/schema、按 agent 勾选。
 		"goals": {ts.setGoals(), ts.setConstraints()},
@@ -50,6 +54,66 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// 新库由此 seed 写入；老库由 seedPentestDefaultBindings 迁移。
 		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies()},
 	}
+}
+
+// AgentDataDirEnv 是数据根目录的兜底环境变量（SetAgentDataDir 未接线时用）。
+const AgentDataDirEnv = "ARTEX_DATA_DIR"
+
+// agentDataDir 由装配层注入数据根目录；未接线时读环境变量，再不行用 ./data。
+// 只有 cleanup_agent_data 用它——DB 侧清理照常进行，文件侧随空目录静默跳过。
+var agentDataDir func() string
+
+// SetAgentDataDir 由服务端启动时接线到自己的数据目录（server 的 m.dir）。
+func SetAgentDataDir(fn func() string) { agentDataDir = fn }
+
+// AgentDataDir 返回当前数据根目录（可能为空=未知）。
+func AgentDataDir() string {
+	if agentDataDir != nil {
+		return agentDataDir()
+	}
+	return os.Getenv(AgentDataDirEnv)
+}
+
+// cleanupAgentDataTool 清理失败/已终止 agent 留下的数据（工作目录、cmd-output 大输出、
+// 该 run 的 activity/大文本与 llm_records 报文、临时 transcript）。只碰已死的东西：
+// 状态必须终态（intent=stopped/exhausted/deleted，task=done/failed/timeout，对话=最后一轮
+// 报错或被手动停止）且最后活动已过静默窗，活着的 agent 一律不动（见 db/agent_data.go）。
+// dry_run 只报不删，返回删了多少字节/多少文件/多少行。
+func (t *ToolSet) cleanupAgentDataTool() actool.CoreTool {
+	return t.writeExpTool("cleanup_agent_data",
+		"(磁盘治理)清理【失败/已终止】agent 留下的数据：本任务某条终态意图(intent_id)的专属工作目录与 cmd-output 大输出、它的 transcript、activity 大文本与 LLM 报文；或一个已结束任务(task_id)的全部残留；或一个最后一轮失败/被手动停止的对话(conversation_id)的同类残留。\n"+
+			"只清死物：活着的（15 分钟内有活动）与未终态的 run 一律跳过并在 skipped 里报原因。dry_run=true 只报体积与文件数、不删。\n"+
+			"返回被清 run 的清单（文件数/字节/行数），据此向人汇报回收了多少空间。",
+		obj(map[string]any{
+			"task_id":         idp("任务 id（清该任务下所有终态意图；任务本身已结束时连任务目录一起清）"),
+			"intent_id":       idp("意图 id（只清这一条终态意图的产物，可与 task_id 同传）"),
+			"conversation_id": idp("对话 id（只清这一轮失败的对话残留）"),
+			"dry_run":         map[string]any{"type": "boolean", "description": "true=只统计不删除（试算）", "default": false},
+		}),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID         json.RawMessage `json:"task_id"`
+				IntentID       json.RawMessage `json:"intent_id"`
+				ConversationID json.RawMessage `json:"conversation_id"`
+				DryRun         bool            `json:"dry_run"`
+			}
+			_ = json.Unmarshal(in, &a)
+			sc := db.AgentDataScope{
+				DataDir:        AgentDataDir(),
+				TaskID:         pid(a.TaskID),
+				IntentID:       pid(a.IntentID),
+				ConversationID: pid(a.ConversationID),
+				DryRun:         a.DryRun,
+			}
+			if sc.TaskID <= 0 && sc.IntentID <= 0 && sc.ConversationID <= 0 {
+				return actool.Errorf("至少要给 task_id / intent_id / conversation_id 之一"), nil
+			}
+			rep, err := t.ts.PurgeDeadAgentData(sc)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonResult(rep)
+		})
 }
 
 // defaultUnbound：这些 system 工具会照常入目录（web 端可见、可手动按 agent 勾选），但

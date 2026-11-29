@@ -140,6 +140,11 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
+	// 沙箱(见 sandbox.go/jobs.go):写白名单/env 清污/资源上限 + 进程归属回收。
+	bashEnv := proxyEnv(m.proxyAddr, m.proxyCACert)
+	sb := sandboxFor("mainagent", TaskOwner(taskID), mainDir, cmdOutDir(mainDir), bashEnv)
+	tools = sb.Wrap(tools)
+	defer sb.EndRun() // 兜底：EndRun 幂等，会话建好前的中途返回也能收尾
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
 	opts := agentcore.Options{
 		Provider:        m.prov,
@@ -162,9 +167,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		DeepSeekSearchAPIKey:  m.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   m.webSearch.DeepSeekModel,
 		WebSearchProxy:        m.webSearch.Proxy,
-		BashEnv:               proxyEnv(m.proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:            mainDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:               bashEnv, // Bash 子命令默认走代理+信任 CA（沙箱再按白名单过滤）
+		WorkingDir:            mainDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(mainDir),
+		MaxToolOutputChars:    sb.MaxOutputChars(),                    // 回显上限由沙箱策略给(默认 30K,按模式可放宽)
 		MaxTurns:              m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:            compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:                 actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
@@ -185,9 +191,15 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 			opts.SessionID = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
 		}
 	}
+	message += sb.Preamble() // 上一轮遗留的后台任务(若有)
 	ctx = attachSideCapture(ctx, &opts)
 	s := agentcore.NewSession(opts)
-	defer s.Close()
+	// run 收尾:前台派生的进程随 run 回收;留下存活的后台任务时不 Close 会话(Close 会 KillAll)。
+	defer func() {
+		if !sb.EndRun() {
+			_ = s.Close()
+		}
+	}()
 	// reload the prior conversation from the transcript so the agent has context
 	// across turns (each Chat is a fresh session; without this it can't see earlier
 	// messages). First turn: no file yet → Resume loads nothing and proceeds.
