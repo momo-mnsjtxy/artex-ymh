@@ -13,12 +13,22 @@ import type { Credential } from "@/lib/types";
 import { fmtTime } from "./format";
 
 // 凭据台账：密钥只做脱敏展示。后端提供 task_id 字段时出现任务过滤框。
-export function CredsTab({ credentials, loading }: { credentials: Credential[]; loading: boolean }) {
+export function CredsTab({
+  credentials,
+  loading,
+  filtered = false,
+}: {
+  credentials: Credential[];
+  loading: boolean;
+  /** 台账已被拓扑选中主机过滤：空态文案区分「被筛空」与「真没有凭据」。 */
+  filtered?: boolean;
+}) {
   const [taskFilter, setTaskFilter] = React.useState("");
 
   // 后端 task_id 是 JSON number(0 = 未关联),不是字符串。
   const hasTaskField = credentials.some((c) => typeof c.task_id === "number" && c.task_id > 0);
   const q = taskFilter.trim();
+  const emptyText = filtered ? "该主机下暂无凭据" : "暂无凭据";
   const visible = q ? credentials.filter((c) => String(c.task_id ?? "").includes(q)) : credentials;
 
   return (
@@ -63,7 +73,7 @@ export function CredsTab({ credentials, loading }: { credentials: Credential[]; 
               ) : visible.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                    {q ? "该任务下暂无凭据" : "暂无凭据"}
+                    {q ? "该任务下暂无凭据" : emptyText}
                   </TableCell>
                 </TableRow>
               ) : (

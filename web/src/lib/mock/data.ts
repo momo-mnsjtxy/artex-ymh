@@ -375,6 +375,9 @@ export const assets: Asset[] = [
     port: 22,
     service_type: "ssh",
     service_name: "OpenSSH 8.9p1",
+    // 低置信：banner 与系统版本不匹配
+    honeypot_score: 0.42,
+    honeypot_evidence: JSON.stringify(["OpenSSH 8.9p1 banner 与 443 端口证书的 Ubuntu 20.04 不一致"]),
     last_seen: T("2026-07-20T02:00:00Z"),
   },
   {
@@ -390,6 +393,13 @@ export const assets: Asset[] = [
     page_title: "Acme Corp — 企业官网",
     technologies: ["Nginx", "React", "Cloudflare"],
     favicon_mmh3: "-1580860059",
+    // 批 6 L1 蜜罐静态签名：高置信（模板复用 + 默认页 + 响应体固定长度）
+    honeypot_score: 0.94,
+    honeypot_evidence: JSON.stringify([
+      'title="Acme Corp — 企业官网" 模板复用 18 次',
+      "content-length 固定 48213（多域名一致）",
+      'Server: cloudflare + body 尾部 "demo" 注释',
+    ]),
     last_seen: T("2026-07-26T02:08:00Z"),
   },
   {
@@ -404,6 +414,9 @@ export const assets: Asset[] = [
     content_length: 12044,
     page_title: "Acme Admin 登录",
     technologies: ["Nginx", "Vue", "Element-UI"],
+    // 低置信：只有一处弱信号
+    honeypot_score: 0.35,
+    honeypot_evidence: JSON.stringify(["登录页无 csrf token 字段（弱信号）"]),
     last_seen: T("2026-07-26T02:09:00Z"),
   },
   {
@@ -418,6 +431,9 @@ export const assets: Asset[] = [
     content_length: 45,
     page_title: "",
     technologies: ["Kong", "Node.js"],
+    // 中低置信：错误页文案与网关组合异常
+    honeypot_score: 0.58,
+    honeypot_evidence: JSON.stringify(['401 响应体恒为 {"message":"unauthorized"} 45 字节', "Kong 版本头缺失"]),
     last_seen: T("2026-07-26T02:10:00Z"),
   },
   {
@@ -478,6 +494,13 @@ export const assets: Asset[] = [
       { port: 80, service: "http" },
       { port: 22, service: "ssh" },
     ],
+    // 高置信：Cowrie 式 SSH banner + 假 Apache 页
+    honeypot_score: 0.97,
+    honeypot_evidence: JSON.stringify([
+      "SSH-2.0-OpenSSH_7.4 延迟 >2.4s（真实 OpenSSH 通常 <400ms）",
+      'http title="It works!" 且 Server: Apache/2.4.38 (Debian) mod_wsgi/4.6.5',
+      "22/tcp 与 80/tcp 同源 banner 指纹重复",
+    ]),
     last_seen: T("2026-07-25T15:40:00Z"),
   },
   {
@@ -512,6 +535,12 @@ export const assets: Asset[] = [
     ip: "10.10.10.20",
     c_segment: "10.10.10.0",
     open_ports: [{ port: 8080, service: "http-proxy" }],
+    // 高置信：Conpot 式默认页与端口组合
+    honeypot_score: 0.91,
+    honeypot_evidence: JSON.stringify([
+      "8080 返回 Conpot 默认页（X-Powered-By: Conpot）",
+      "同网段其余主机均无 8080 但该主机 banner 完全一致",
+    ]),
     last_seen: T("2026-07-25T21:00:00Z"),
   },
   {
@@ -548,6 +577,9 @@ export const assets: Asset[] = [
     content_length: 14200,
     page_title: "Jenkins Dashboard",
     technologies: ["Jenkins", "Java"],
+    // 中置信：老版本 Jenkins 且前台空转
+    honeypot_score: 0.66,
+    honeypot_evidence: JSON.stringify(["Jenkins 2.289 版本号 3 年未变", "登录后无构建记录（空 job 列表）"]),
     last_seen: T("2026-07-25T21:35:00Z"),
   },
   {

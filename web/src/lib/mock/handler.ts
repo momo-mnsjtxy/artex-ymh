@@ -16,9 +16,11 @@ import type {
   Company,
   CompanyScopeRule,
   Conversation,
+  Credential,
   FindingRetest,
   IntentAsset,
   ScopeRow,
+  ShellSession,
   Task,
   TaskArchive,
   TaskAssetMutation,
@@ -27,6 +29,7 @@ import type {
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
+  TunnelInfo,
 } from "../types";
 import * as D from "./data";
 
@@ -863,6 +866,81 @@ function normalizedTemplateName(value: unknown): string {
     .join(" ");
 }
 
+// 内网会话台账的唯一来源：/sessions 直接返回，拓扑节点的存活数也从这里算，
+// 保证「图上点得到的主机」必然在会话台账里，不会出现永远演示空态的死节点。
+function mockSessions(): ShellSession[] {
+  const base = Date.now();
+  const ago = (seconds: number) => new Date(base - seconds * 1000).toISOString();
+  return [
+    {
+      id: "sh-1001",
+      kind: "godzilla-php",
+      url: "http://203.0.113.10/upload/pic/.conf.php",
+      lang: "php",
+      platform: "Linux 5.15 x86_64",
+      host_asset_id: "203.0.113.10",
+      status: "alive",
+      last_beat: ago(42),
+      created_by_task: 1,
+    },
+    {
+      id: "sh-1002",
+      kind: "behinder-java",
+      url: "http://10.10.10.20:8080/jenkins/static/s.jsp",
+      lang: "jsp",
+      platform: "Linux 4.19 x86_64",
+      host_asset_id: "10.10.10.20",
+      status: "alive",
+      last_beat: ago(96),
+      created_by_task: 1,
+    },
+    {
+      id: "sh-1003",
+      kind: "antsword",
+      url: "https://shop.acme.com/.well-known/aa.php",
+      lang: "php",
+      platform: "Linux 6.1 x86_64",
+      host_asset_id: "203.0.113.12",
+      status: "alive",
+      last_beat: ago(210),
+      created_by_task: 3,
+    },
+    {
+      id: "sh-1004",
+      kind: "godzilla-php",
+      url: "http://198.51.100.20/admin/.c.php",
+      lang: "php",
+      platform: "Windows Server 2019",
+      host_asset_id: "198.51.100.20",
+      status: "dead",
+      last_beat: ago(5400),
+      created_by_task: 4,
+    },
+    {
+      id: "sh-1005",
+      kind: "beholder",
+      url: "https://admin.acme.com/shell.aspx",
+      lang: "aspx",
+      platform: "Windows Server 2022",
+      host_asset_id: "203.0.113.10",
+      status: "dead",
+      last_beat: ago(26400),
+      created_by_task: 1,
+    },
+    {
+      id: "sh-1006",
+      kind: "godzilla-csharp",
+      url: "https://api.acme.com/health/.h.aspx",
+      lang: "aspx",
+      platform: "Windows Server 2016",
+      host_asset_id: "203.0.113.11",
+      status: "alive",
+      last_beat: ago(18),
+      created_by_task: 2,
+    },
+  ];
+}
+
 function parseBody(body?: BodyInit | null): Record<string, unknown> {
   if (typeof body !== "string") return {};
   try {
@@ -1004,19 +1082,162 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intranet/topology" && m === "GET") {
     if (q.has("task_id")) return { nodes: [], edges: [], segments: [] };
     const segment = "文档示例网段";
-    const nodes = ["192.0.2.10", "192.0.2.20"].map((ip) => ({
-      id: ip,
-      ip,
-      segment,
-      has_session: false,
-      alive_sessions: 0,
-      is_callback: false,
-    }));
+    // 节点必须是会话台账里真有宿主的主机，否则「选中 → 台账过滤 → 开工作台」永远只有空态。
+    const sessions = mockSessions();
+    const nodes = ["203.0.113.10", "10.10.10.20"].map((ip) => {
+      const mine = sessions.filter((s) => s.host_asset_id === ip);
+      return {
+        id: ip,
+        ip,
+        segment,
+        has_session: mine.length > 0,
+        alive_sessions: mine.filter((s) => s.status === "alive").length,
+        is_callback: false,
+      };
+    });
     return {
       nodes,
       edges: [{ id: "example-link", kind: "tunnel", from: nodes[0].id, to: nodes[1].id, state: "stopped" }],
       segments: [{ name: segment, color_key: "example" }],
     };
+  }
+  // ── 内网会话 / 隧道（demo：字段与内网作战页消费面一致）──
+  if (path === "/sessions" && m === "GET") {
+    const sessions = mockSessions();
+    const sessionTask = q.get("task_id");
+    return { items: sessionTask ? sessions.filter((s) => String(s.created_by_task) === sessionTask) : sessions };
+  }
+  if (path === "/tunnels" && m === "GET") {
+    const base = Date.now();
+    const ago = (seconds: number) => new Date(base - seconds * 1000).toISOString();
+    const tunnels: TunnelInfo[] = [
+      {
+        id: "tn-201",
+        task_id: 1,
+        kind: "socks",
+        state: "alive",
+        listen_host: "0.0.0.0",
+        listen_port: 1080,
+        via_session_id: "sh-1001",
+        last_check: ago(60),
+      },
+      {
+        id: "tn-202",
+        task_id: 1,
+        kind: "portfwd",
+        state: "alive",
+        listen_host: "127.0.0.1",
+        listen_port: 13306,
+        target_host: "10.10.10.10",
+        target_port: 3306,
+        via_session_id: "sh-1002",
+        last_check: ago(132),
+      },
+      {
+        id: "tn-203",
+        task_id: 1,
+        kind: "portfwd",
+        state: "stopped",
+        listen_host: "127.0.0.1",
+        listen_port: 18080,
+        target_host: "10.10.10.20",
+        target_port: 8080,
+        via_session_id: "sh-1002",
+        last_check: ago(3900),
+      },
+      {
+        id: "tn-204",
+        task_id: 1,
+        kind: "portfwd",
+        state: "error",
+        listen_host: "127.0.0.1",
+        listen_port: 18989,
+        target_host: "10.0.20.15",
+        target_port: 80,
+        via_session_id: "sh-1001",
+        last_check: ago(900),
+        error: "拨号 10.0.20.15:80 超时（10s）",
+      },
+      {
+        id: "tn-205",
+        task_id: 4,
+        kind: "portfwd",
+        state: "stopped",
+        listen_host: "127.0.0.1",
+        listen_port: 16379,
+        target_host: "198.51.100.20",
+        target_port: 6379,
+        via_session_id: "sh-1004",
+        last_check: ago(5400),
+      },
+    ];
+    const tunnelTask = q.get("task_id");
+    return { items: tunnelTask ? tunnels.filter((t) => String(t.task_id) === tunnelTask) : tunnels };
+  }
+  // 凭据台账：source 文案里带宿主 IP，前端按 hostIp 子串过滤（credentialMatchesHost）。
+  // 部分凭据指向别的主机，过滤命中时才能看出台账确实收窄。
+  if (path === "/credentials" && m === "GET") {
+    const base = Date.now();
+    const ago = (seconds: number) => new Date(base - seconds * 1000).toISOString();
+    const credentials: Credential[] = [
+      {
+        id: "cr-301",
+        cred_type: "mysql",
+        username: "wp_shop",
+        domain: "203.0.113.10",
+        secret_masked: "Wp!9********3dF",
+        source: "203.0.113.10 /upload/pic 落地后从 .conf.php 同目录 config.php 读出",
+        verified: true,
+        created_at: ago(3600),
+        task_id: 1,
+      },
+      {
+        id: "cr-302",
+        cred_type: "windows",
+        username: "svc_backup",
+        domain: "ACME",
+        secret_masked: "Bk#2024********",
+        source: "203.0.113.10 主机上 admin.acme.com 会话导出的凭据管理器条目",
+        verified: false,
+        created_at: ago(26400),
+        task_id: 1,
+      },
+      {
+        id: "cr-303",
+        cred_type: "ssh",
+        username: "jenkins",
+        domain: "10.10.10.20",
+        secret_masked: "Jk!d8********x9",
+        source: "10.10.10.20:8080 Jenkins credentials.xml 解密",
+        verified: true,
+        created_at: ago(120),
+        task_id: 1,
+      },
+      {
+        id: "cr-304",
+        cred_type: "ldap",
+        username: "administrator",
+        domain: "CORP",
+        secret_masked: "Pa$$w0rd********",
+        source: "198.51.100.20 域管进程 echo 抓取",
+        verified: true,
+        created_at: ago(5400),
+        task_id: 4,
+      },
+      {
+        id: "cr-305",
+        cred_type: "ssh",
+        username: "root",
+        domain: "172.16.8.5",
+        secret_masked: "r00t#********",
+        source: "172.16.8.5 /etc/shadow 离线爆破命中",
+        verified: false,
+        created_at: ago(90000),
+        task_id: 3,
+      },
+    ];
+    const credTask = q.get("task_id");
+    return { items: credTask ? credentials.filter((c) => String(c.task_id) === credTask) : credentials };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "pending-scope" && m === "GET") {
     return { items: [] };
@@ -1764,6 +1985,50 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       vulnclasses,
       tasks,
     };
+  }
+  // ── 单条发现 + 关联流量 / 复测（详情页消费面）──
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg.length >= 3) {
+    const finding =
+      mockFindings.find((item) => item.id === seg[2]) ?? mockFindings.find((item) => item.finding_id === seg[2]);
+    if (!finding) throw new Error("发现不存在");
+    if (seg.length === 3) return structuredClone(finding);
+    if (seg[3] === "retests") return { retests: [] };
+    if (seg[3] !== "traffic") throw new Error("未知子资源");
+    const preview = (content: string) => ({
+      content,
+      offset: 0,
+      total: content.length,
+      next_offset: content.length,
+    });
+    const bindings = (D.traffic.exchanges ?? []).slice(0, 2).map((exchange, index) => ({
+      id: `ftb-${finding.id}-${index + 1}`,
+      finding_id: finding.id,
+      snapshot_id: `snap-${exchange.id}`,
+      role: index === 0 ? "proof" : "baseline",
+      note: index === 0 ? "漏洞证明请求" : "正常对照请求",
+      position: index + 1,
+      created_at: exchange.ts,
+      snapshot: {
+        id: `snap-${exchange.id}`,
+        source_traffic_id: exchange.id,
+        captured_at: Date.parse(exchange.ts) || 0,
+        url: exchange.url,
+        method: exchange.method,
+        status: exchange.status,
+        content_type: exchange.content_type,
+        req_hash: `req-${exchange.id}`,
+        resp_hash: `resp-${exchange.id}`,
+        req_len: 0,
+        resp_len: exchange.resp_len,
+      },
+    }));
+    if (seg.length === 4) return { finding_id: finding.id, version: 1, report_version: 1, bindings };
+    const binding = bindings.find((item) => item.id === seg[4]);
+    if (!binding) throw new Error("证据不存在");
+    if (seg[5] === "body") {
+      return preview(q.get("side") === "resp" ? D.trafficDetail.resp : D.trafficDetail.req);
+    }
+    return { binding, request: preview(D.trafficDetail.req), response: preview(D.trafficDetail.resp) };
   }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);

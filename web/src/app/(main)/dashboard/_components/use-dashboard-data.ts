@@ -8,6 +8,7 @@ const readTasks = () => api.tasks().then((response) => response.tasks);
 const readActivity = () => api.activity(undefined, { limit: 30 }).then((response) => response.items);
 const readTraffic = () => api.traffic(0, 50).then((response) => response.exchanges ?? []);
 const readUsage = () => api.usageStats(365);
+const readAssets = () => api.assets("", 200, 0).then((response) => response.assets);
 
 // Each resource keeps its last successful snapshot and has at most one request in flight.
 function useDashboardSource<T>(read: () => Promise<T>, interval: number) {
@@ -45,6 +46,9 @@ export function useDashboardData() {
   const assetCounts = useDashboardSource(api.assetCounts, 15000);
   const llmProfiles = useDashboardSource(api.llmProfiles, 15000);
   const usageStats = useDashboardSource(readUsage, 15000);
+  const sessions = useDashboardSource(api.shellSessions, 5000);
+  const tunnels = useDashboardSource(api.tunnels, 5000);
+  const assets = useDashboardSource(readAssets, 15000);
   return {
     tasks: tasks ?? [],
     tasksLoaded: tasks !== null,
@@ -59,5 +63,11 @@ export function useDashboardData() {
     assetsLoaded: assetCounts !== null,
     llmProfiles: llmProfiles ?? [],
     usageStats,
+    sessions: sessions ?? [],
+    sessionsLoaded: sessions !== null,
+    tunnels: tunnels ?? [],
+    tunnelsLoaded: tunnels !== null,
+    assets: assets ?? [],
+    assetsListLoaded: assets !== null,
   };
 }

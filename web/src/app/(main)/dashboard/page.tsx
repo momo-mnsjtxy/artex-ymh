@@ -12,6 +12,9 @@ import { RecentTasks } from "./_components/recent-tasks";
 import { TokenUsage } from "./_components/token-usage";
 import { useDashboardData } from "./_components/use-dashboard-data";
 
+// 隧道存活态的口径：后端历史上出现过的三种写法都算活跃。
+const TUNNEL_ACTIVE_STATES = new Set(["active", "up", "alive"]);
+
 export default function DashboardPage() {
   const data = useDashboardData();
   const pending = usePendingApprovals();
@@ -37,11 +40,23 @@ export default function DashboardPage() {
       href: "/function/assets",
       tone: "text-foreground",
     },
+    {
+      label: "活跃会话",
+      value: data.sessionsLoaded ? data.sessions.filter((s) => s.status === "alive").length : null,
+      href: "/intranet",
+      tone: "text-success",
+    },
+    {
+      label: "活跃隧道",
+      value: data.tunnelsLoaded ? data.tunnels.filter((t) => TUNNEL_ACTIVE_STATES.has(t.state)).length : null,
+      href: "/intranet",
+      tone: "text-violet-400",
+    },
   ];
   return (
     <div className="flex min-w-0 flex-col gap-4 pb-5">
       <h1 className="font-semibold text-xl tracking-tight">态势总览</h1>
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-3 lg:grid-cols-6">
         {metrics.map(({ label, value, href, tone }) => (
           <Link
             key={label}
@@ -61,6 +76,8 @@ export default function DashboardPage() {
       <ActivityAndFindings activity={data.activity} findings={data.findings} />
       <InventorySummary
         assetCounts={data.assetCounts}
+        assets={data.assets}
+        assetsListLoaded={data.assetsListLoaded}
         traffic={data.traffic}
         stats={data.stats}
         settings={data.settings}

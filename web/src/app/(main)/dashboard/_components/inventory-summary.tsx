@@ -2,11 +2,11 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ActivityIcon, ArrowUpRightIcon, NetworkIcon, ShieldCheckIcon } from "lucide-react";
+import { ActivityIcon, ArrowUpRightIcon, BugIcon, NetworkIcon, ShieldCheckIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import type { InterceptPending, LLMProfile, Settings, Stats, TrafficExchange } from "@/lib/types";
+import type { Asset, InterceptPending, LLMProfile, Settings, Stats, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const ASSET_TYPE_LABELS: Record<string, string> = {
@@ -26,6 +26,11 @@ const ASSET_COLORS: Record<string, string> = {
   service: "bg-cyan-500",
   endpoint: "bg-success",
 };
+
+function assetLabel(asset: Asset): string {
+  const candidates = [asset.app_name, asset.url, asset.domain, asset.ip, asset.bundle_id];
+  return candidates.find((value) => value?.trim()) ?? `资产 #${asset.id}`;
+}
 
 function statusColor(code: number): string {
   if (code < 300) return "text-success";
@@ -63,6 +68,8 @@ function SectionTitle({
 
 export function InventorySummary({
   assetCounts,
+  assets,
+  assetsListLoaded,
   traffic,
   stats,
   settings,
@@ -70,6 +77,8 @@ export function InventorySummary({
   pending,
 }: {
   assetCounts: Record<string, number>;
+  assets: Asset[];
+  assetsListLoaded: boolean;
   traffic: TrafficExchange[];
   stats: Stats | null;
   settings: Settings | null;
@@ -87,6 +96,15 @@ export function InventorySummary({
   }, [assetCounts]);
 
   const assetMax = assetByType[0]?.[1] ?? 1;
+
+  // 蜜罐标记：score≥0.9 记蜜罐，0<score<0.9 记疑似，只列评分最高的 5 条。
+  const honeypotAssets = React.useMemo(() => assets.filter((asset) => (asset.honeypot_score ?? 0) > 0), [assets]);
+  const honeypotCount = honeypotAssets.filter((asset) => (asset.honeypot_score ?? 0) >= 0.9).length;
+  const suspiciousCount = honeypotAssets.length - honeypotCount;
+  const topHoneypots = React.useMemo(
+    () => [...honeypotAssets].sort((a, b) => (b.honeypot_score ?? 0) - (a.honeypot_score ?? 0)).slice(0, 5),
+    [honeypotAssets],
+  );
 
   // traffic status code breakdown
   const trafficByCodes = React.useMemo(() => {
@@ -136,6 +154,56 @@ export function InventorySummary({
             ))}
           </div>
         )}
+
+        {/* 蜜罐标记：命中静态签名的资产摘要，整块链去资产台账 */}
+        <Link href="/function/assets" className="mt-3 block border-t pt-3 hover:opacity-90">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-semibold">
+              <BugIcon className="size-3.5 text-muted-foreground" />
+              蜜罐标记
+            </span>
+            <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+              <span className="tabular-nums">
+                蜜罐 <b className="font-mono text-danger">{assetsListLoaded ? honeypotCount : "—"}</b>
+              </span>
+              <span className="tabular-nums">
+                疑似 <b className="font-mono text-warning">{assetsListLoaded ? suspiciousCount : "—"}</b>
+              </span>
+              <ArrowUpRightIcon className="size-3" />
+            </span>
+          </div>
+          {!assetsListLoaded && <div className="py-2 text-center text-[10px] text-muted-foreground">加载中…</div>}
+          {assetsListLoaded && topHoneypots.length === 0 && (
+            <div className="py-2 text-center text-[10px] text-muted-foreground">暂无蜜罐标记</div>
+          )}
+          {assetsListLoaded && topHoneypots.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              {topHoneypots.map((asset) => {
+                const score = asset.honeypot_score ?? 0;
+                const high = score >= 0.9;
+                return (
+                  <div key={asset.id} className="flex items-center gap-1.5 text-[10px]">
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1 py-0 font-semibold leading-none",
+                        high ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700",
+                      )}
+                    >
+                      {high ? "蜜罐" : "疑似"}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono" title={asset.honeypot_evidence ?? undefined}>
+                      {assetLabel(asset)}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {ASSET_TYPE_LABELS[asset.type] ?? asset.type}
+                    </span>
+                    <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{score.toFixed(2)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Link>
 
         <div className="mt-3 border-t pt-3 text-[10px] text-muted-foreground">共 {totalAssets} 节点</div>
       </Card>

@@ -26,17 +26,12 @@ import { safeHref } from "@/lib/safe-href";
 import type { ShellSession } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { fmtTime } from "./format";
+import { fmtTime, sessionMatchesHost } from "./format";
 
 /** 拓扑图点击主机后传下来的过滤条件：host_asset_id 可能是节点 id 也可能是 ip。 */
 export interface HostFilter {
   id: string;
   ip: string;
-}
-
-function matchesHost(s: ShellSession, f: HostFilter | null): boolean {
-  if (!f) return true;
-  return s.host_asset_id === f.id || s.host_asset_id === f.ip;
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -77,7 +72,7 @@ export function SessionsTab({
   const [handingOff, setHandingOff] = React.useState(false);
   const router = useRouter();
 
-  const visible = sessions.filter((s) => matchesHost(s, hostFilter));
+  const visible = sessions.filter((s) => (hostFilter ? sessionMatchesHost(s, hostFilter.id, hostFilter.ip) : true));
 
   // 人工探活:成功刷新心跳;失败后端已诚实标 dead,这里 toast 原因并刷新列表。
   const probe = (target: ShellSession) => {

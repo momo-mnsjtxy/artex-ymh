@@ -122,7 +122,8 @@ function TopologyLegend({
         </span>
       </div>
       <p className="text-muted-foreground/80 border-border/60 border-t pt-2 leading-relaxed">
-        力导向布局，可拖拽节点、滚轮缩放；点击主机节点可在下方「会话」页签中过滤该主机的会话。
+        力导向布局，可拖拽节点、滚轮缩放；点击主机节点选中该主机，下方台账（会话/隧道/凭据）随之筛选， 点空白处或按 Esc
+        清除。
       </p>
     </div>
   );
@@ -134,13 +135,17 @@ function TopologyLegend({
 export function TopologyGraph({
   data,
   loading,
+  selectedNodeId,
   onRefresh,
   onSelectHost,
 }: {
   data: IntranetTopology | null;
   loading: boolean;
+  /** 当前选中节点 id（null = 未选中）。轮询刷新按 id 保持，节点消失时高亮自然消失。 */
+  selectedNodeId: string | null;
   onRefresh: () => void;
-  onSelectHost: (nodeId: string) => void;
+  /** 点主机节点传节点 id，点空白传 null。 */
+  onSelectHost: (nodeId: string | null) => void;
 }) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const graphRef = React.useRef<G6Graph | null>(null);
@@ -150,6 +155,9 @@ export function TopologyGraph({
   // 建图回调（闭包）里读最新 segments 顺序解析网段色，保证图与图例同色。
   const segmentsRef = React.useRef<IntranetSegment[]>([]);
   segmentsRef.current = data?.segments ?? [];
+  // 选中态不进 sig：改选中只重设 style 函数 + 重绘，不重跑力导向布局（点节点时其余节点不跳动）。
+  const selectedRef = React.useRef<string | null>(null);
+  selectedRef.current = selectedNodeId;
 
   // 结构签名：节点/边集合或其关键状态变化时才重灌数据重跑布局，避免轮询期无谓抖动。
   const sig = React.useMemo(() => {
@@ -195,6 +203,7 @@ export function TopologyGraph({
           border: token("--border"),
           success: token("--success"),
           inactive: token("--inactive"),
+          accent: token("--primary"),
         };
       };
       let colors = readColors();
@@ -210,8 +219,17 @@ export function TopologyGraph({
               const n = nd(d);
               return n.isCallback ? colors.inactive : segmentColor(segmentsRef.current, n.segment);
             },
-            stroke: (d: unknown) => (nd(d).hasSession ? colors.success : colors.border),
-            lineWidth: (d: unknown) => (nd(d).hasSession ? 3 : 1.5),
+            // 选中态优先于「有存活会话」的绿描边，保证点中的节点一眼可辨。
+            stroke: (d: unknown) => {
+              const n = nd(d);
+              if (n.id === selectedRef.current) return colors.accent;
+              return n.hasSession ? colors.success : colors.border;
+            },
+            lineWidth: (d: unknown) => {
+              const n = nd(d);
+              if (n.id === selectedRef.current) return 4;
+              return n.hasSession ? 3 : 1.5;
+            },
             iconText: (d: unknown) => (nd(d).isCallback ? "★" : "▣"),
             iconFontSize: (d: unknown) => Math.round(nd(d).size * 0.55),
             labelText: (d: unknown) => nd(d).lbl,
@@ -243,6 +261,11 @@ export function TopologyGraph({
       graph.on("node:click", (evt: unknown) => {
         const id = (evt as { target?: { id?: string } }).target?.id;
         if (id) onSelectHostRef.current(id);
+      });
+      // 点画布空白清选中：只在事件目标确实是画布时生效，避免点到节点后又被同一次点击清掉。
+      graph.on("canvas:click", (evt: unknown) => {
+        if ((evt as { targetType?: string }).targetType !== "canvas") return;
+        onSelectHostRef.current(null);
       });
       const instance = graph;
       observer = new MutationObserver(() => {
@@ -278,6 +301,18 @@ export function TopologyGraph({
   React.useEffect(() => {
     applyData();
   }, [sig, applyData]);
+
+  // 选中变化：重设 node style 让回调读到新选中 id，再重绘（不重排布局）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: selectedNodeId 只经 ref 读取，但它必须作为重绘触发依赖
+  React.useEffect(() => {
+    const graph = graphRef.current;
+    if (!graph || graph.destroyed) return;
+    const { node } = graph.getOptions();
+    graph.setOptions({ node });
+    void graph.draw().catch((error) => {
+      if (!graph.destroyed) console.error("[intranet-topology] selection:", error);
+    });
+  }, [selectedNodeId]);
 
   return (
     <div className="relative h-full w-full bg-canvas">
