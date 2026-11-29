@@ -20,22 +20,23 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
+import { isTunnelAlive, TUNNEL_ALIVE } from "@/lib/tunnel-state";
 import type { TunnelInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { fmtTime } from "./format";
 
 function StateBadge({ state }: { state: string }) {
-  const cls =
-    state === "alive"
-      ? "text-emerald-600"
-      : state === "error"
-        ? "text-red-600 dark:text-red-400"
-        : "text-muted-foreground";
-  const dot = state === "alive" ? "bg-emerald-500" : state === "error" ? "bg-red-500" : "bg-neutral-400";
-  const label = state === "alive" ? "存活" : state === "error" ? "失败" : state === "stopped" ? "已停" : state || "—";
+  const alive = isTunnelAlive(state);
+  const cls = alive
+    ? "text-emerald-600"
+    : state === "error"
+      ? "text-red-600 dark:text-red-400"
+      : "text-muted-foreground";
+  const dot = alive ? "bg-emerald-500" : state === "error" ? "bg-red-500" : "bg-neutral-400";
+  const label = alive ? "存活" : state === "error" ? "失败" : state === "stopped" ? "已停" : state || "—";
   return (
-    <Badge variant={state === "alive" ? "secondary" : "outline"} className={cn("gap-1.5 text-xs", cls)}>
+    <Badge variant={alive ? "secondary" : "outline"} className={cn("gap-1.5 text-xs", cls)}>
       <span className={cn("size-1.5 rounded-full", dot)} />
       {label}
     </Badge>
@@ -162,8 +163,8 @@ export function TunnelsTab({
                           variant="outline"
                           size="sm"
                           className="h-7 gap-1"
-                          disabled={t.state !== "alive"}
-                          title={t.state === "alive" ? "回收该隧道" : "仅存活隧道可回收"}
+                          disabled={!isTunnelAlive(t.state)}
+                          title={isTunnelAlive(t.state) ? "回收该隧道" : `仅存活隧道（${TUNNEL_ALIVE}）可回收`}
                           onClick={() => setPendingTeardown(t)}
                         >
                           <UnplugIcon className="size-3.5" />

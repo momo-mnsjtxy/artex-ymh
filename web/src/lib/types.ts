@@ -1578,6 +1578,9 @@ export interface Credential {
   source: string;
   verified: boolean;
   created_at: string;
+  /** 归属宿主资产 id（后端权威字段 credentials.host_asset_id，模型里是 int64 资产 id）。
+   *  页面侧节点 id 可能带 asset- 前缀、历史数据可能直接存主机 IP，故两种形态都收。 */
+  host_asset_id?: number | string;
   /** 归属任务 id（后端 JSON number；0 = 未关联）。 */
   task_id?: number;
 }
@@ -1589,4 +1592,84 @@ export interface InterceptExecution {
   session: string;
   seq: number;
   items: Activity[];
+}
+
+// ---- CVE 知识库（GET /api/cve*）----
+// 摘要行：列表与主机匹配共用。products 是受影响产品串（如 nginx 1.25.3）。
+// 后端把未填的数值/时间字段 omitempty，故 published / cvss_score 可能缺省，api 层已归一。
+export interface CveSummary {
+  id: string;
+  /** 发布时间（RFC3339）；"" = 后端未收录。 */
+  published: string;
+  /** CVSS 基础分；0 = 未评分。 */
+  cvss_score: number;
+  /** 后端给出的 CVSS 定级，与 cvss_score 同步；空串 = 未评分。 */
+  cvss_severity: "" | Severity;
+  /** 研判状态：new / triaged / ignored 等，后端原样透传。 */
+  status: string;
+  description: string;
+  products: string[];
+}
+
+/** 参考链接（后端是对象；兼容纯字符串形态，api 层已归一）。 */
+export interface CveReference {
+  url: string;
+  source?: string;
+  tags?: string[];
+}
+
+/** GET /api/cve/{id}：详情比摘要多出参考链接与向量。 */
+export interface CveDetail extends CveSummary {
+  cvss_vector: string;
+  references: CveReference[];
+  /** 最后同步时间（RFC3339，可能缺省）。 */
+  synced_at: string;
+}
+
+export interface CvePage {
+  items: CveSummary[];
+  total: number;
+}
+
+/** 一个订阅源最近一次的抓取状态。 */
+export interface CveFeedState {
+  feed: string;
+  /** 最近成功时间；空串 = 从未成功。 */
+  last_ok_at: string;
+  last_attempt_at: string;
+  /** 该源当前累计入库行数。 */
+  rows: number;
+  error: string;
+}
+
+export interface CveStatus {
+  /** 后端字段叫 feeds，api 层归一成 feed_states。 */
+  feed_states: CveFeedState[];
+  /** 同步总开关。false 时后端不会自动抓取。 */
+  enabled: boolean;
+  /** 当前是否有一轮同步在跑。 */
+  running: boolean;
+}
+
+/** 单个源的手动同步结果。 */
+export interface CveSyncFeedResult {
+  feed: string;
+  rows: number;
+  not_modified: boolean;
+  error?: string;
+}
+
+/** POST /api/cve/sync 的结果。error 非空 = 至少一个源失败，其余源可能已写入。 */
+export interface CveSyncResult {
+  ok: boolean;
+  /** 本次抓取到的原始行数（后端只给 rows，与 upserted 同值）。 */
+  fetched: number;
+  /** 本次新增/更新的行数。 */
+  upserted: number;
+  error?: string;
+  results: CveSyncFeedResult[];
+}
+
+export interface CveMatchResult {
+  items: CveSummary[];
 }
