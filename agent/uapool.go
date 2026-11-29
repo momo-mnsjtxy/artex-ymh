@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"strings"
+
+	"github.com/Autumn-27/artex/config"
 )
 
 // DefaultUAPool 是 settings 键 web_ua_pool 未配置时的默认池:两个主流 Chrome
@@ -41,7 +43,17 @@ func UAPoolFromSetting(raw string) []string {
 
 // PickUA 按任务稳定分配:hash(taskID) % len(pool)。同一任务永远拿到同一个 UA
 // (任务内不更换是纪律的一部分);pool 为空回落默认池。
+//
+// 目标侧指纹策略(fingerprint.go)叠在这里,让所有取 UA 的路径(worker 的
+// ARTEX_UA、webshell 驱动、资产补全)共用同一个开关:策略关闭回旧
+// "Mozilla/5.0 (ARTEX)";配了显式静态指纹则恒定那一条。
 func PickUA(pool []string, taskID int64) string {
+	if !FingerprintEnabled() {
+		return legacyTargetUA
+	}
+	if ua := config.FingerprintUA(); ua != "" {
+		return ua
+	}
 	if len(pool) == 0 {
 		pool = DefaultUAPool()
 	}

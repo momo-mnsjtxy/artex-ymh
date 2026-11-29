@@ -334,9 +334,10 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	}
 }
 
-// bashUANote 是批 5 B4 追加进 worker Bash 描述的 UA 使用纪律(与
-// bashInteractiveShellNote 同一套代码固定追加法,DB 描述覆盖不掉)。
-const bashUANote = "\n\nHTTP 客户端(curl/httpx 等)统一使用 $ARTEX_UA 作为 User-Agent(本任务稳定分配,任务内不要更换);禁止裸 Chrome UA+库 TLS 之外的组合伪装(UA/TLS 指纹失配正是反 AI 蜜罐的触发器);疑似反 AI 陷阱的目标改用 browser MCP 访问。"
+// bashUANote 是批 5 B4 追加进 worker Bash 描述的 UA/头纪律(与
+// bashInteractiveShellNote 同一套代码固定追加法,DB 描述覆盖不掉)。口径对齐
+// agent/fingerprint.go:目标侧 UA 只从 $ARTEX_UA 取、不加自造头。
+const bashUANote = "\n\n【目标侧身份】打目标的一切 HTTP 客户端(curl/httpx/手写脚本)统一使用 $ARTEX_UA 作为 User-Agent:本任务稳定分配、任务内不要更换,也不要自己拼 UA。附加头只放浏览器常见项(Accept、Accept-Language 即可),**不要加 X-Artex、X-Agent 这类自造头**——自造头等于给目标一枚识别图章。webshell 驱动用的是同一个 UA 源,两边别写成两样(UA/TLS 指纹失配正是反 AI 蜜罐的触发器)。疑似反 AI 陷阱的目标改用 browser MCP 访问。"
 
 func contains(ss []string, v string) bool {
 	for _, s := range ss {

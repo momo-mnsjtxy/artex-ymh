@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 
 	"github.com/miekg/dns"
@@ -234,7 +235,12 @@ func (e *Engine) doHTTP(id int64, rawURL string) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("User-Agent", "artex-enrich/1.0")
+	// 目标侧出站指纹(agent/fingerprint.go):探测目标是打目标身上的流量,用普通
+	// 浏览器 UA + 浏览器常见头,不再自报 "artex-enrich/1.0"。按 host 稳定。
+	req.Header.Set("User-Agent", agent.TargetUAForSeed(host))
+	for k, v := range agent.TargetHeaders() {
+		req.Header.Set(k, v)
+	}
 	resp, err := e.client.Do(req)
 	if err != nil {
 		return
