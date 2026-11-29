@@ -392,6 +392,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
+	// 沙箱(见 sandbox.go/jobs.go):写白名单/env 清污/资源上限 + 进程归属回收。
+	bashEnv := proxyEnv(p.proxyAddr, p.proxyCACert)
+	sb := sandboxFor("planner", TaskOwner(taskID), taskDir, cmdOutDir(taskDir), bashEnv)
+	tools = sb.Wrap(tools)
+	defer sb.EndRun() // 兜底：EndRun 幂等，会话建好前的中途返回也能收尾
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
@@ -425,11 +430,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               proxyEnv(p.proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:            taskDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:               bashEnv, // Bash 子命令默认走代理+信任 CA（沙箱再按白名单过滤）
+		WorkingDir:            taskDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(taskDir),
-		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)
-		MaxDuration:           maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
+		MaxToolOutputChars:    sb.MaxOutputChars(), // 回显上限由沙箱策略给(默认 30K,按模式可放宽)
+		MaxTurns:              p.maxTurns,          // 0 = unlimited (configurable in agent management)
+		MaxDuration:           maxDur,              // 0=不限;有 deadline 时=距 deadline 剩余
 		Compaction:            compactionConfig(p.compactionWindow()),
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
 		Todos: p.todoFor(ts.ID()),
@@ -464,7 +470,17 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		renderPlannerTodos(opts.Todos.List())
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
-	_, _, err = captureRun(ctx, opts, input,
+	//
+	// 会话在本函数里自建(而不是走 captureRun),为的是掌控 Close 时机:run 收尾要先判
+	// 有没有活着的后台任务,留下时不能 Close(Close 会 KillAll)。
+	input += sb.Preamble()
+	s := agentcore.NewSession(opts)
+	defer func() {
+		if !sb.EndRun() {
+			_ = s.Close()
+		}
+	}()
+	_, _, err = captureRunSession(ctx, s, input,
 		func(r db.Activity) {
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)

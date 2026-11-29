@@ -117,6 +117,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
+	// 沙箱(见 sandbox.go/jobs.go):写白名单/env 清污/资源上限 + 进程归属回收。
+	bashEnv := proxyEnv(c.proxyAddr, c.proxyCACert)
+	sb := sandboxFor("chat", ChatOwner(sessionID), sessionWorkDir, filepath.Join(sessionWorkDir, "cmd-output"), bashEnv)
+	tools = sb.Wrap(tools)
+	defer sb.EndRun() // 兜底：EndRun 幂等，会话建好前的中途返回也能收尾
+
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
 	opts := agentcore.Options{
 		Provider:        c.prov,
@@ -139,7 +145,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeepSeekSearchAPIKey:  ws.DeepSeekAPIKey,
 		DeepSeekSearchModel:   ws.DeepSeekModel,
 		WebSearchProxy:        ws.Proxy,
-		BashEnv:               proxyEnv(c.proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:               bashEnv, // Bash 子命令默认走代理+信任 CA（沙箱再按白名单过滤）
 		WorkingDir:            sessionWorkDir,
 		MaxTurns:              maxTurns,
 		MaxDuration:           maxDuration,
@@ -148,6 +154,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		// large tool output spills to cmd-output/ under the session dir.
 		// 截断上限用 SDK 默认(tool.Capture 的 30000 字符)。
 		ToolOutputDir: filepath.Join(sessionWorkDir, "cmd-output"),
+		// 回显上限由沙箱策略给(默认 30K,按模式可放宽)。
+		MaxToolOutputChars: sb.MaxOutputChars(),
 		// 命中预算(步数)→ SDK 跑收尾:输出一句总结。Prompt 与收尾轮数按本 agent key 后台可编辑
 		// (自定义 agent 各自一份;留空/0 用通用默认:10 轮)。
 		Settlement:   wrapupSettlement(agentKey, nil),
@@ -161,9 +169,15 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.Transcript = c.tx
 		opts.SessionID = sessionID
 	}
+	message += sb.Preamble() // 上一轮遗留的后台任务(若有)
 	ctx = attachSideCapture(ctx, &opts)
 	s := agentcore.NewSession(opts)
-	defer s.Close()
+	// run 收尾:前台派生的进程随 run 回收;留下存活的后台任务时不 Close 会话(Close 会 KillAll)。
+	defer func() {
+		if !sb.EndRun() {
+			_ = s.Close()
+		}
+	}()
 	// reload prior conversation so the agent has context across turns (each Chat is
 	// a fresh session). First turn: no file yet → Resume loads nothing and proceeds.
 	if c.tx != nil {

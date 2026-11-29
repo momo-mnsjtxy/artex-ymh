@@ -476,6 +476,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
+	// 沙箱(见 sandbox.go/jobs.go):本 run 的写白名单/env 清污/资源上限,并接管进程归属——
+	// 前台派生的进程随 run 回收,显式 run_in_background 的活过 run。
+	bashEnv := uaEnv(proxyEnv(proxyAddr, proxyCA), w.uaForTask(taskID))
+	sb := sandboxFor("worker", TaskOwner(taskID), runDir, cmdOutDir(runDir), bashEnv)
+	tools = sb.Wrap(tools)
+	defer sb.EndRun() // 兜底：EndRun 幂等，会话建好前的中途返回也能收尾
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystem(proxyAddr, proxyCA, w.workDir, runDir, w.intranetForTask(taskID))
 	if w.wantConstraints() {
@@ -542,7 +548,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）;
 		// 另注入 ARTEX_UA=本任务稳定分配的客户端 UA(批 5 B4,curl/httpx 等统一使用)。
-		BashEnv:    uaEnv(proxyEnv(proxyAddr, proxyCA), w.uaForTask(taskID)),
+		BashEnv:    bashEnv,
 		WorkingDir: runDir,
 		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
@@ -555,10 +561,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// large tool output spills to cmd-output/ with a head + pointer (SDK tool.Capture);
 		// full output preserved on disk. 截断上限用 SDK 默认(30000 字符)。
 		ToolOutputDir: cmdOutDir(runDir),
-		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
-		Todos:         actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
-		NonStreaming:  w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:     w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
+		// 回显上限由沙箱策略给(默认 30K,按模式可放宽)。
+		MaxToolOutputChars: sb.MaxOutputChars(),
+		Compaction:         compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
+		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		NonStreaming:       w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
+		MaxTokens:          w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
@@ -581,10 +589,17 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if strings.TrimSpace(input) == "" {
 		input = "开始执行 system 里领到的意图：只做它、只产生事实、assets、finding、做完即停。"
 	}
+	input += sb.Preamble() // 上一轮遗留的后台任务(若有)
 
 	ctx = attachSideCapture(ctx, &opts)
 	s := agentcore.NewSession(opts)
-	defer s.Close() // release the session's background-task manager (temp dir + processes)
+	// run 收尾:前台派生的进程随 run 回收;留下存活的后台任务时【不】Close 会话
+	// (s.Close 会 KillAll),改由归属登记 + TTL/手动 kill 回收。
+	defer func() {
+		if !sb.EndRun() {
+			_ = s.Close() // release the session's background-task manager (temp dir + processes)
+		}
+	}()
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is
 	// being re-run. The transcript ID is deterministic per intent, so if a prior
