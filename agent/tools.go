@@ -2374,5 +2374,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// cleanup_agent_data：收尾/空间紧张时清掉失败 run 的残留（目录、大输出、报文）。
+		// 必须在这里而不只在 seed：ToolResolve 对「DB 有行但不在 base」的工具会用注册表
+		// 的空壳副本回填，空壳的 ts 是 nil，PurgeDeadAgentData 会炸；只有 base 里的这份
+		// 才带着本 run 的 store。
+		t.cleanupAgentDataTool(),
 	}
 }

@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"strconv"
 	"time"
 )
 
@@ -50,14 +51,19 @@ GROUP BY c.id`)
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
 // independent of the pentest exploration graph — see schema.sql §I.
 type Conversation struct {
-	ID           int64      `json:"id"`
-	AgentKey     string     `json:"agent_key"`
-	Title        string     `json:"title"`
-	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID           int64  `json:"id"`
+	AgentKey     string `json:"agent_key"`
+	Title        string `json:"title"`
+	LLMProfileID *int64 `json:"llm_profile_id,omitempty"`
+	Pinned       bool   `json:"pinned"`
+	// DataBytes 是该对话大文本的 octet_length 合计(见 schema.sql §I 的三列记账),
+	// 由 AppendConvActivityEnforced 每次写入后重算,读侧可直接展示占用。
+	DataBytes         int64      `json:"data_bytes"`
+	TrimmedActivities int64      `json:"trimmed_activities"` // 累计被硬限裁掉的活动数
+	TrimOverflow      bool       `json:"trim_overflow"`      // 单条过大:删无可删仍超限,已保留最新一条
+	PinnedAt          *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,12 +72,13 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, data_bytes, trimmed_activities, trim_overflow`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt,
+		&c.DataBytes, &c.TrimmedActivities, &c.TrimOverflow)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -324,4 +331,337 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// ---------- 对话数据体积记账 + 5GB 硬限 ----------
+//
+// 为什么按对话记账:一个对话能无限涨的是大文本——活动 detail(整段工具输出)与它
+// 关联的 llm_records 请求/响应报文。两者都以 conversation_id / session_id="conv-<id>"
+// 归属到同一对话,所以体积就是这两处文本列的 octet_length 之和,不需要再爬别的表。
+//
+// 为什么入库后重算而不是增量累加:增量累加会在 UPDATE/失败重试/后台改写时漂移,而
+// 重算一次是两条 SUM 子查询,写路径(每步一次)承担得起;漂移的后果是硬限失灵。
+
+const (
+	// ConvDataLimit 是单个对话的数据量硬上限(5 GiB)。依据:对话是长驻线程,上下文
+	// 早已被 compaction 压到窗口内,落库的大文本对运行无益,只用于回看;给它 5 GiB
+	// 既能装下几百步长跑,又不至于让一次备份/迁移被单个线程拖爆。
+	ConvDataLimit int64 = 5 << 30
+	// convTrimRowBatch 是每一轮、每一级最多取多少条候选(最旧优先)。上限保证超限时
+	// 一轮 SQL 不会拉回整条线程的 id/报文列表。
+	convTrimRowBatch = 2000
+	// convTrimMaxPasses 是每一级最多跑几轮。级数(convTrimTiers)固定为 4,所以一次
+	// 裁剪的总轮次上界是 4*convTrimMaxPasses;配合「活动与最新一条报文都排除在外」,
+	// 即使单条巨大也一定收敛,不会死循环。
+	convTrimMaxPasses = 3
+)
+
+// convActivityTextBytes 是一条活动所有自由文本列的字节数(SUM 用表达式)。
+const convActivityTextBytes = `octet_length(COALESCE(detail,'')) + octet_length(COALESCE(summary,'')) + octet_length(COALESCE(tool,'')) + octet_length(COALESCE(tool_use_id,'')) + octet_length(COALESCE(worker,''))`
+
+// convLLMTextBytes 是一条 llm_records 的报文体积(请求/响应体 + 原始帧 + 错误文本)。
+const convLLMTextBytes = `octet_length(COALESCE(request_body,'')) + octet_length(COALESCE(response_body,'')) + octet_length(COALESCE(raw_request,'')) + octet_length(COALESCE(raw_response,'')) + octet_length(COALESCE(error,''))`
+
+// ConvBytesSumSQL 算一个对话的总体积:活动文本 + 该对话 session 的 LLM 报文。
+// 参数 $1=conversation_id,$2=llm_records.session_id。
+const ConvBytesSumSQL = `SELECT
+	(SELECT COALESCE(sum(` + convActivityTextBytes + `),0) FROM conversation_activities WHERE conversation_id=$1)
+	+ (SELECT COALESCE(sum(` + convLLMTextBytes + `),0) FROM llm_records WHERE session_id=$2)`
+
+// ConvTrimCandidatesSQL 取最旧的裁剪候选(排除 keepID=最新一条,它永远保留)。
+const ConvTrimCandidatesSQL = `SELECT id, ` + convActivityTextBytes + ` AS b
+FROM conversation_activities WHERE conversation_id=$1 AND id<>$2 ORDER BY id LIMIT $3`
+
+// ConvSessionKey 返回一个对话在 llm_records.transcript 里的 session id 形态。
+// 与 server 侧 convBusyKey 同构("conv-<id>"),两处必须一致,否则记账漏掉报文。
+func ConvSessionKey(convID int64) string { return "conv-" + strconv.FormatInt(convID, 10) }
+
+// ConvActivitySize 是一条活动 id + 它的文本字节数(裁剪决策的输入)。
+type ConvActivitySize struct {
+	ID    int64
+	Bytes int64
+}
+
+// ConvTrimResult 汇总一次裁剪:删了多少条、多少字节、裁完剩余多少、是否单条过大。
+// 报文层(见 conversation_quota.go)单独计数——它既不删活动也不该混进活动口径。
+type ConvTrimResult struct {
+	Trimmed        int   `json:"trimmed"`         // 裁掉的活动数
+	TrimmedBytes   int64 `json:"trimmed_bytes"`   // 裁掉的活动字节
+	TrimmedRecords int   `json:"trimmed_records"` // 整行删掉的报文记录数
+	ClearedFields  int   `json:"cleared_fields"`  // 清空的报文字段数(列)
+	RecordBytes    int64 `json:"record_bytes"`    // 报文层释放的字节(清字段 + 删行)
+	Bytes          int64 `json:"bytes"`           // 裁剪后的总体积
+	Overflow       bool  `json:"overflow"`        // 删无可删仍超限 → 保留最新一条并打标记
+}
+
+// convTrimTier 是硬限裁剪的一级。级序固定:先报文重字段、再报文体、再整行删报文,
+// 最后才轮到活动行——报文常常才是体积来源,先删活动往往删光也不够。
+type convTrimTier int
+
+const (
+	convTrimRecordRaw convTrimTier = iota
+	convTrimRecordBody
+	convTrimRecordDelete
+	convTrimActivity
+)
+
+// convTrimTiers 就是级序本身(测试直接断言这张表)。
+var convTrimTiers = []convTrimTier{convTrimRecordRaw, convTrimRecordBody, convTrimRecordDelete, convTrimActivity}
+
+// convTierStep 是一级里「要动哪些行 + 释放多少字节」的决策结果。
+type convTierStep struct {
+	ids      []int64
+	freed    int64
+	fields   int
+	overflow bool
+}
+
+// ConvAppendResult 是「入库 + 记账 + 必要时裁剪」的返回:新活动 id、当前体积、裁剪结果。
+type ConvAppendResult struct {
+	ID    int64
+	Bytes int64
+	Trim  ConvTrimResult
+}
+
+// RecomputeConversationBytes 重算并落库一个对话的 data_bytes,返回重算值。
+func (d *DB) RecomputeConversationBytes(convID int64) (int64, error) {
+	var total int64
+	if err := d.QueryRow(ConvBytesSumSQL, convID, ConvSessionKey(convID)).Scan(&total); err != nil {
+		return 0, err
+	}
+	if _, err := d.Exec(`UPDATE conversations SET data_bytes=$2 WHERE id=$1`, convID, total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ConversationBytes 读一个对话已记账的体积(缺失 id 返回 0)。
+func (d *DB) ConversationBytes(convID int64) (int64, error) {
+	var n int64
+	err := d.QueryRow(`SELECT data_bytes FROM conversations WHERE id=$1`, convID).Scan(&n)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return n, err
+}
+
+// PlanConvTrim 决定要删哪些活动:按给定顺序(最旧优先)删到回落为止;
+// 若候选全删光仍超限(单条过大),置 overflow 且不再继续(调用方保留最新一条)。
+func PlanConvTrim(sizes []ConvActivitySize, total, limit int64) (del []int64, freed int64, overflow bool) {
+	if total <= limit {
+		return nil, 0, false
+	}
+	for _, s := range sizes {
+		if total-freed <= limit {
+			break
+		}
+		del = append(del, s.ID)
+		freed += s.Bytes
+	}
+	overflow = total-freed > limit
+	return del, freed, overflow
+}
+
+// planConvTier 取一级在该轮的单份候选并跑该级判据:最旧优先、回落即停。
+// 一轮只查一次候选,不逐条 SUM——体积由调用方传入的 total 承担。
+func (d *DB) planConvTier(convID int64, session string, tier convTrimTier, keepLLM, keepAct, total int64) (convTierStep, error) {
+	var step convTierStep
+	switch tier {
+	case convTrimRecordRaw, convTrimRecordBody:
+		sqlText, field := ConvLLMBodyCandidatesSQL, ConvLLMFieldBody
+		if tier == convTrimRecordRaw {
+			sqlText, field = ConvLLMRawCandidatesSQL, ConvLLMFieldRaw
+		}
+		rows, err := d.Query(sqlText, session, convTrimRowBatch)
+		if err != nil {
+			return step, err
+		}
+		var sizes []ConvLLMRecordSize
+		for rows.Next() {
+			var s ConvLLMRecordSize
+			if err := rows.Scan(&s.ID, &s.RawReq, &s.RawResp, &s.ReqBody, &s.RespBody); err != nil {
+				rows.Close()
+				return step, err
+			}
+			sizes = append(sizes, s)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return step, err
+		}
+		rows.Close()
+		step.ids, step.freed, step.overflow = PlanConvLLMTrim(sizes, field, total, ConvDataLimit)
+		step.fields = convLLMClearedFields(sizes, step.ids, field)
+	case convTrimRecordDelete:
+		rows, err := d.Query(ConvLLMDeleteCandidatesSQL, session, keepLLM, convTrimRowBatch)
+		if err != nil {
+			return step, err
+		}
+		var sizes []ConvLLMRecordSize
+		for rows.Next() {
+			// 整行字节扫进 Err:freedBy(ConvLLMFieldDelete) 只再加其余四列(此时为 0),
+			// 正好等于整行,不与清字段的预算混淆。
+			var s ConvLLMRecordSize
+			if err := rows.Scan(&s.ID, &s.Err); err != nil {
+				rows.Close()
+				return step, err
+			}
+			sizes = append(sizes, s)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return step, err
+		}
+		rows.Close()
+		step.ids, step.freed, step.overflow = PlanConvLLMTrim(sizes, ConvLLMFieldDelete, total, ConvDataLimit)
+	case convTrimActivity:
+		rows, err := d.Query(ConvTrimCandidatesSQL, convID, keepAct, convTrimRowBatch)
+		if err != nil {
+			return step, err
+		}
+		var sizes []ConvActivitySize
+		for rows.Next() {
+			var s ConvActivitySize
+			if err := rows.Scan(&s.ID, &s.Bytes); err != nil {
+				rows.Close()
+				return step, err
+			}
+			sizes = append(sizes, s)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return step, err
+		}
+		rows.Close()
+		step.ids, step.freed, step.overflow = PlanConvTrim(sizes, total, ConvDataLimit)
+	}
+	return step, nil
+}
+
+// applyConvTier 落一级的写:清字段只 UPDATE 列、整行删才 DELETE。
+func (d *DB) applyConvTier(tier convTrimTier, ids []int64) error {
+	var sqlText string
+	switch tier {
+	case convTrimRecordRaw:
+		sqlText = ConvLLMClearRawSQL
+	case convTrimRecordBody:
+		sqlText = ConvLLMClearBodySQL
+	case convTrimRecordDelete:
+		sqlText = ConvLLMDeleteSQL
+	case convTrimActivity:
+		sqlText = `DELETE FROM conversation_activities WHERE id=ANY($1::bigint[])`
+	}
+	_, err := d.Exec(sqlText, ids)
+	return err
+}
+
+// trimConversation 按 convTrimTiers 的级序裁剪到硬限内:每级都最旧优先、回落即停,
+// 级内最多 convTrimMaxPasses 轮、每轮最多 convTrimRowBatch 行。最新一条活动与最新一条
+// 报文永不删,所以候选总有界 ⇒ 必收敛;报文层删无可删(只剩最新一条且它自己就超限)时
+// 打 overflow 并跳过活动层,不再空转。
+func (d *DB) trimConversation(convID, keepID, total int64) (ConvTrimResult, error) {
+	res := ConvTrimResult{Bytes: total}
+	session := ConvSessionKey(convID)
+	var keepLLM int64
+	if err := d.QueryRow(ConvLLMKeepSQL, session).Scan(&keepLLM); err != nil {
+		return res, err
+	}
+	for _, tier := range convTrimTiers {
+		if res.Bytes <= ConvDataLimit {
+			break
+		}
+		if tier == convTrimActivity {
+			if keepID == 0 {
+				continue // 无活动可裁
+			}
+			hopeless, err := d.convLLMHopeless(keepLLM)
+			if err != nil {
+				return res, err
+			}
+			if hopeless {
+				res.Overflow = true
+				break
+			}
+		}
+		for pass := 0; pass < convTrimMaxPasses && res.Bytes > ConvDataLimit; pass++ {
+			step, err := d.planConvTier(convID, session, tier, keepLLM, keepID, res.Bytes)
+			if err != nil {
+				return res, err
+			}
+			if len(step.ids) == 0 {
+				break
+			}
+			if err := d.applyConvTier(tier, step.ids); err != nil {
+				return res, err
+			}
+			// 本条判据结论只用于提前收尾(候选未满一批即已不足 ⇒ 本级没有下一轮可做),
+			// 是否「最终仍超限」一律以收尾时的 res.Bytes 为准,免得一批不够就误亮 overflow。
+			exhausted := step.overflow && len(step.ids) < convTrimRowBatch
+			if tier == convTrimActivity {
+				res.Trimmed += len(step.ids)
+				res.TrimmedBytes += step.freed
+			} else {
+				res.ClearedFields += step.fields
+				if tier == convTrimRecordDelete {
+					res.TrimmedRecords += len(step.ids)
+				}
+				res.RecordBytes += step.freed
+			}
+			// 写完才重算一次:清字段改的是同一批行,增量拼不出来,只能整体重算。
+			if res.Bytes, err = d.RecomputeConversationBytes(convID); err != nil {
+				return res, err
+			}
+			if exhausted {
+				break
+			}
+		}
+	}
+	// overflow 是收尾结论:裁完全部级序仍超限才算(不是某一批不够就算)。
+	res.Overflow = res.Bytes > ConvDataLimit
+	logConvTrim(convID, res)
+	// 标记是累计量:累计裁掉数加上本次、overflow 一旦出现就保持(直到人工重算)。
+	if res.Trimmed > 0 || res.Overflow {
+		if _, err := d.Exec(`UPDATE conversations SET trimmed_activities=trimmed_activities+$2,
+trim_overflow=(trim_overflow OR $3) WHERE id=$1`, convID, res.Trimmed, res.Overflow); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// TrimConversation 对一个对话强制执行硬限:重算体积,超限则按级序裁剪(报文重字段 →
+// 报文体 → 整行删报文 → 活动)。供写路径(见 AppendConvActivityEnforced)与人工/工具
+// 触发的补裁调用。
+func (d *DB) TrimConversation(convID int64) (ConvTrimResult, error) {
+	total, err := d.RecomputeConversationBytes(convID)
+	if err != nil {
+		return ConvTrimResult{}, err
+	}
+	if total <= ConvDataLimit {
+		return ConvTrimResult{Bytes: total}, nil
+	}
+	var keepID int64
+	if err := d.QueryRow(`SELECT COALESCE(max(id),0) FROM conversation_activities WHERE conversation_id=$1`, convID).Scan(&keepID); err != nil {
+		return ConvTrimResult{Bytes: total}, err
+	}
+	return d.trimConversation(convID, keepID, total)
+}
+
+// AppendConvActivityEnforced 是对话写入路径的唯一入口:入库 → 重算体积 → 超限即裁。
+// 返回裁剪计数,调用方负责记录(日志/响应),不要静默丢弃。
+func (d *DB) AppendConvActivityEnforced(convID int64, a Activity) (ConvAppendResult, error) {
+	id, err := d.AppendConvActivity(convID, a)
+	if err != nil {
+		return ConvAppendResult{}, err
+	}
+	total, err := d.RecomputeConversationBytes(convID)
+	if err != nil {
+		return ConvAppendResult{ID: id}, err
+	}
+	out := ConvAppendResult{ID: id, Bytes: total}
+	if total <= ConvDataLimit {
+		return out, nil
+	}
+	out.Trim, err = d.trimConversation(convID, id, total)
+	return out, err
 }

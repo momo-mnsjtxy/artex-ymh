@@ -300,6 +300,21 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatInt(id, 10) }
 
+// convWriteStep 是对对话写入活动的唯一入口：入库后由 db 侧重算体积并强制
+// db.ConvDataLimit 硬限（超限按最旧优先裁掉最早的活动，裁完仍超=单条过大则保留最新
+// 一条并打 overflow 标记）。裁剪计数在这里落一次日志——静默裁剪会让回看者以为丢步。
+func (s *Server) convWriteStep(pg *db.DB, convID int64, a db.Activity) {
+	res, err := pg.AppendConvActivityEnforced(convID, a)
+	if err != nil {
+		log.Printf("[conv %d] append activity failed: %v", convID, err)
+		return
+	}
+	if res.Trim.Trimmed > 0 || res.Trim.Overflow {
+		log.Printf("[conv %d] data limit %d bytes reached: trimmed %d activities (%d bytes), now %d bytes, single-row overflow=%v",
+			convID, db.ConvDataLimit, res.Trim.Trimmed, res.Trim.TrimmedBytes, res.Trim.Bytes, res.Trim.Overflow)
+	}
+}
+
 // pgConversationMessages returns steps after ?since=cursor plus whether a turn is
 // still running (so the client knows to keep polling). Same item shape as the task
 // activity stream, so the frontend transcript renderer is reused verbatim.
@@ -437,9 +452,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if ua.Detail == "" {
 		ua.Detail = msg
 	}
-	if _, err := pg.AppendConvActivity(c.ID, ua); err != nil {
-		log.Printf("[conv %d] append user msg failed: %v", c.ID, err)
-	}
+	s.convWriteStep(pg, c.ID, ua)
 	if c.Title == "" || c.Title == "新对话" {
 		title := firstLine(msg, 40)
 		if title == "" {
@@ -584,17 +597,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		webSearch = a.WebSearch
 	}
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
-	emit := func(rec db.Activity) {
-		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
-			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
-		}
-	}
+	emit := func(rec db.Activity) { s.convWriteStep(pg, c.ID, rec) }
 	// On a manual stop ctx is cancelled; Chat already emits a clean "已手动停止"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	if _, err := ca.Chat(ctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
-			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
+			s.convWriteStep(pg, c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
 				Summary: "（出错：" + err.Error() + "）", Detail: err.Error()})
 		}
 	} else {
@@ -839,9 +848,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		return
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
-	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
-		log.Printf("[trigger] append msg failed: %v", err)
-	}
+	s.convWriteStep(pg, c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg})
 	busyKey := s.convBusyKey(c.ID)
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
