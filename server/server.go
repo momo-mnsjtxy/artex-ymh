@@ -907,6 +907,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
 	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	// CVE 知识库(NVD feed 每日同步 + 查询 + 资产关联);建表与调度在注册处幂等拉起
+	s.ensureCVEInfra()
+	mux.HandleFunc("GET /api/cve", s.listCVEs)
+	mux.HandleFunc("GET /api/cve/status", s.cveStatus)
+	mux.HandleFunc("GET /api/cve/match", s.cveMatch)
+	mux.HandleFunc("POST /api/cve/sync", s.cveSyncNow)
+	mux.HandleFunc("GET /api/cve/{id}", s.getCVE)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)

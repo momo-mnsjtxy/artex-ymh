@@ -78,6 +78,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "findings", title: "发现", url: "/function/findings", icon: Bug },
       { id: "assets", title: "资产", url: "/function/assets", icon: Network },
       { id: "traffic", title: "流量", url: "/function/traffic", icon: Activity },
+      { id: "cve", title: "CVE 库", url: "/knowledge/cve", icon: Bug },
       { id: "commands", title: "工具执行", url: "/function/commands", icon: Terminal },
       { id: "llm-records", title: "LLM 录制", url: "/function/llm-records", icon: Radio },
     ],
