@@ -274,6 +274,18 @@ type Fingerprint struct {
 	WebshellPassParam string            `json:"webshell_pass_param"`
 }
 
+// TempMail 是临时邮箱能力（mail.tm 兼容 API）的配置：只放 API 根地址。
+type TempMail struct {
+	BaseURL string `json:"base_url"`
+}
+
+// Captcha 是人机验证求解器（cfsolve）的配置：二进制路径与浏览器指纹 profile。
+// profile 可给 profile 名（解析到 <toolsDir>/cfsolve-profiles/<name>.json）或直接给 .json 路径。
+type Captcha struct {
+	BinaryPath string `json:"binary_path"`
+	Profile    string `json:"profile"`
+}
+
 // Config is the on-disk config file shape.
 type Config struct {
 	Database        Database `json:"database"`
@@ -288,6 +300,10 @@ type Config struct {
 	Sandbox Sandbox `json:"sandbox"`
 	// Fingerprint 是目标侧出站指纹策略(见 Fingerprint)。零值 = 默认全开。
 	Fingerprint Fingerprint `json:"fingerprint"`
+	// TempMail 是临时邮箱 API 的地址(temp_email 工具)。零值 = 公共 mail.tm。
+	TempMail TempMail `json:"tempmail"`
+	// Captcha 是 cfsolve 的取址/指纹配置(captcha_solve 工具)。零值 = data/tools 下的默认位置。
+	Captcha Captcha `json:"captcha"`
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and
@@ -664,6 +680,84 @@ func WebshellPassParam() string {
 		return v
 	}
 	return "cmd"
+}
+
+// DefaultTempMailBase 是公共临时邮箱 API 的根地址。
+const DefaultTempMailBase = "https://api.mail.tm"
+
+// DefaultCFSolveProfile 是缺省的浏览器指纹 profile（写死而非随机，便于复现问题）。
+const DefaultCFSolveProfile = "safari-26-ios"
+
+// TempMailBaseURL resolves the temp-mail API base URL, with precedence:
+//
+//	env ARTEX_TEMPMAIL_BASE  >  config file (tempmail.base_url)  >  DefaultTempMailBase
+//
+// The trailing slash is trimmed so callers can concatenate paths directly.
+func TempMailBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_TEMPMAIL_BASE")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(Load().TempMail.BaseURL); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return DefaultTempMailBase
+}
+
+// CFSolvePath resolves the cfsolve binary path, with precedence:
+//
+//	env ARTEX_CFSOLVE_PATH  >  config file (captcha.binary_path)  >  <toolsDir>/cfsolve
+//
+// Callers stat the result themselves: this stays a pure address resolution so the
+// "binary missing" message can name the exact path it looked at.
+func CFSolvePath(toolsDir string) string {
+	if v := expandHome(strings.TrimSpace(os.Getenv("ARTEX_CFSOLVE_PATH"))); v != "" {
+		return v
+	}
+	if v := expandHome(strings.TrimSpace(Load().Captcha.BinaryPath)); v != "" {
+		return v
+	}
+	return filepath.Join(toolsDir, "cfsolve")
+}
+
+// CFSolveProfile resolves the fingerprint profile (a bare name or a .json path),
+// with precedence:
+//
+//	env ARTEX_CFSOLVE_PROFILE  >  config file (captcha.profile)  >  DefaultCFSolveProfile
+func CFSolveProfile() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_CFSOLVE_PROFILE")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(Load().Captcha.Profile); v != "" {
+		return v
+	}
+	return DefaultCFSolveProfile
+}
+
+// CFSolveProfilePath turns a profile into the .json file handed to cfsolve's
+// --fingerprint: a value that already looks like a path (separator or .json
+// suffix) is used as-is, otherwise it is a bare profile name resolved under
+// <toolsDir>/cfsolve-profiles/<name>.json.
+func CFSolveProfilePath(toolsDir string) string {
+	p := CFSolveProfile()
+	if strings.HasSuffix(strings.ToLower(p), ".json") || strings.ContainsAny(p, "/\\") {
+		return expandHome(p)
+	}
+	return filepath.Join(toolsDir, "cfsolve-profiles", p+".json")
+}
+
+// expandHome 展开前导 ~（仅 "~" 与 "~/...")，其余原样返回。
+func expandHome(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
 }
 
 // mustJSON marshals v for re-parsing; an error yields "" (→ empty result).

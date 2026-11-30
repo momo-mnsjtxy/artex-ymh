@@ -595,6 +595,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// asset management (handlers guard nil store internally)。
 		// add_company_scope 不给 worker：定义企业资产范围属规划/主控/Auto 的职责，worker 只执行探索。
 		t.insertAssets(), t.listAssets(),
+		// 对外能力：注册第三方账号要收验证邮件（temp_email）、登录口有人机验证要过
+		// widget/challenge（captcha_solve）——只有真正动手的 worker 与主 agent 注册账号，
+		// planner 只规划、不落地，故不给。
+		t.tempEmailTool(), t.captchaSolveTool(),
 		// 以下工具【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / node_detail / list_companies /
 		// 跨 work 检索 search_all_worker_traces / list_worker_traces / get_worker_trace。
@@ -625,6 +629,8 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// 对外能力（与 worker 同）：临时邮箱建号/收信、人机验证求解。
+		t.tempEmailTool(), t.captchaSolveTool(),
 	}
 }
 
