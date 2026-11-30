@@ -80,6 +80,11 @@ type ToolSet struct {
 	ts              *db.ExplorationStore
 	worker          string
 	taskID          int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	// 出网工具的出口（记录 MITM 代理）：temp_email / captcha_solve 这类自带 HTTP 客户端
+	// 或托管外部二进制的工具据此走代理并信任其 CA，让它们的流量也进记录、与 Bash 同出口。
+	// 空 = 直连。
+	proxyAddr string
+	proxyCA   string
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -179,6 +184,10 @@ func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
 func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+
+// SetProxy 给出网工具指定出口代理与（可选的）MITM CA 证书路径。按 run 解析后设置，
+// 与 WebFetch/Bash 同源，别让工具自己出直连。
+func (t *ToolSet) SetProxy(addr, caCert string) { t.proxyAddr, t.proxyCA = addr, caCert }
 
 // SetCoverageEnabled records whether this task has the asset-coverage feature on
 // (default enabled). Passing false makes graphOverviewData omit the coverage block

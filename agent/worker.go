@@ -443,6 +443,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTaskID(taskID)
+	// 出网工具（temp_email / captcha_solve）与本 run 的 Bash/WebFetch 同一个出口，
+	// 别让它们各自直连——那会把录制链路和出口身份撕成两半。
+	tsx.SetProxy(w.proxyForTask(taskID))
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {
