@@ -134,11 +134,11 @@ func (t *ToolSet) captchaSolveTool() actool.CoreTool {
 				TimeoutSeconds int    `json:"timeout_seconds"`
 			}
 			_ = json.Unmarshal(in, &a)
-			return captchaSolve(ctx, a.URL, a.Sitekey, a.Action, a.Cdata, a.Kind, a.Proxy, a.TimeoutSeconds)
+			return t.captchaSolve(ctx, a.URL, a.Sitekey, a.Action, a.Cdata, a.Kind, a.Proxy, a.TimeoutSeconds)
 		})
 }
 
-func captchaSolve(ctx context.Context, url, sitekey, action, cdata, kind, proxy string, timeoutSecs int) (actool.Result, error) {
+func (t *ToolSet) captchaSolve(ctx context.Context, url, sitekey, action, cdata, kind, proxy string, timeoutSecs int) (actool.Result, error) {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		return actool.Errorf("缺少 url：给需要过验证的页面地址（http/https）"), nil
@@ -188,8 +188,15 @@ func captchaSolve(ctx context.Context, url, sitekey, action, cdata, kind, proxy 
 	if v := strings.TrimSpace(cdata); v != "" {
 		args = append(args, "--cdata", v)
 	}
-	if v := strings.TrimSpace(proxy); v != "" {
-		args = append(args, "--proxy", v)
+	// 显式给了就用显式的，否则跟随本 run 的出口代理（与 Bash/WebFetch 同源），
+	// 让验证请求也进记录、与后续会话保持同一出口身份。
+	if v := strings.TrimSpace(proxy); v == "" {
+		proxy = t.proxyAddr
+	} else {
+		proxy = v
+	}
+	if proxy != "" {
+		args = append(args, "--proxy", proxy)
 	}
 
 	timeout := captchaTimeout(timeoutSecs)

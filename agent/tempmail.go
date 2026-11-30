@@ -162,7 +162,8 @@ type errText string
 func (e errText) Error() string { return string(e) }
 
 // tempMailCall 发一次请求；连接层失败翻成可操作的文案（带 base，便于改配置）。
-func tempMailCall(ctx context.Context, method, path, token string, body any) (*tempMailReply, error) {
+// 出口随 ToolSet：代理与 MITM CA 由 SetProxy 按 run 设置，与 Bash/WebFetch 同一出口。
+func (t *ToolSet) tempMailCall(ctx context.Context, method, path, token string, body any) (*tempMailReply, error) {
 	base := config.TempMailBaseURL()
 	var rdr io.Reader
 	if body != nil {
@@ -183,7 +184,7 @@ func tempMailCall(ctx context.Context, method, path, token string, body any) (*t
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: tempMailHTTPTimeout}).Do(req)
+	resp, err := toolHTTPClient(t.proxyAddr, t.proxyCA, tempMailHTTPTimeout).Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -243,8 +244,8 @@ func tempMailStatusError(op string, r *tempMailReply) string {
 }
 
 // tempMailReauth 用留存的地址/口令重取 token（401 后的一次重试）。
-func tempMailReauth(ctx context.Context, b *tempMailbox) error {
-	r, err := tempMailCall(ctx, http.MethodPost, "/token", "", map[string]string{
+func (t *ToolSet) tempMailReauth(ctx context.Context, b *tempMailbox) error {
+	r, err := t.tempMailCall(ctx, http.MethodPost, "/token", "", map[string]string{
 		"address": b.Address, "password": b.Password,
 	})
 	if err != nil {
@@ -264,18 +265,18 @@ func tempMailReauth(ctx context.Context, b *tempMailbox) error {
 }
 
 // authedGet 带 token GET；401 时重取 token 再试一次。
-func authedGet(ctx context.Context, b *tempMailbox, path string) (*tempMailReply, error) {
-	r, err := tempMailCall(ctx, http.MethodGet, path, b.Token, nil)
+func (t *ToolSet) authedGet(ctx context.Context, b *tempMailbox, path string) (*tempMailReply, error) {
+	r, err := t.tempMailCall(ctx, http.MethodGet, path, b.Token, nil)
 	if err != nil {
 		return nil, err
 	}
 	if r.Status != http.StatusUnauthorized {
 		return r, nil
 	}
-	if err := tempMailReauth(ctx, b); err != nil {
+	if err := t.tempMailReauth(ctx, b); err != nil {
 		return nil, err
 	}
-	return tempMailCall(ctx, http.MethodGet, path, b.Token, nil)
+	return t.tempMailCall(ctx, http.MethodGet, path, b.Token, nil)
 }
 
 // tempMailDomain 是 /domains 的元素。
@@ -285,8 +286,8 @@ type tempMailDomain struct {
 }
 
 // tempMailDomains 取可用域名（isActive=false 的跳过）。
-func tempMailDomains(ctx context.Context) ([]string, error) {
-	r, err := tempMailCall(ctx, http.MethodGet, "/domains", "", nil)
+func (t *ToolSet) tempMailDomains(ctx context.Context) ([]string, error) {
+	r, err := t.tempMailCall(ctx, http.MethodGet, "/domains", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -313,8 +314,8 @@ func tempMailDomains(ctx context.Context) ([]string, error) {
 }
 
 // createMailbox 建一个信箱并登记（地址冲突时换局部名重试一次）。
-func createMailbox(ctx context.Context) (*tempMailbox, string, error) {
-	doms, err := tempMailDomains(ctx)
+func (t *ToolSet) createMailbox(ctx context.Context) (*tempMailbox, string, error) {
+	doms, err := t.tempMailDomains(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -330,7 +331,7 @@ func createMailbox(ctx context.Context) (*tempMailbox, string, error) {
 			return nil, "", err
 		}
 		address := local + "@" + domain
-		r, err := tempMailCall(ctx, http.MethodPost, "/accounts", "", map[string]string{
+		r, err := t.tempMailCall(ctx, http.MethodPost, "/accounts", "", map[string]string{
 			"address": address, "password": pass,
 		})
 		if err != nil {
@@ -348,7 +349,7 @@ func createMailbox(ctx context.Context) (*tempMailbox, string, error) {
 		}
 		_ = json.Unmarshal(r.Body, &acc)
 		box := &tempMailbox{ID: acc.ID, Address: address, Password: pass, Created: time.Now()}
-		if err := tempMailReauth(ctx, box); err != nil {
+		if err := t.tempMailReauth(ctx, box); err != nil {
 			return nil, "", err
 		}
 		if box.ID == "" {
@@ -394,9 +395,9 @@ func (t *ToolSet) tempEmailTool() actool.CoreTool {
 			}
 			switch action {
 			case "domains":
-				return tempMailDomainsResult(ctx)
+				return t.tempMailDomainsResult(ctx)
 			case "create":
-				return tempMailCreateResult(ctx)
+				return t.tempMailCreateResult(ctx)
 			case "inbox", "read", "delete":
 				box := lookupBox(a.MailboxID, a.Address)
 				if box == nil {
@@ -404,11 +405,11 @@ func (t *ToolSet) tempEmailTool() actool.CoreTool {
 				}
 				switch action {
 				case "inbox":
-					return tempMailInboxResult(ctx, box)
+					return t.tempMailInboxResult(ctx, box)
 				case "read":
-					return tempMailReadResult(ctx, box, strings.TrimSpace(a.ID))
+					return t.tempMailReadResult(ctx, box, strings.TrimSpace(a.ID))
 				}
-				return tempMailDeleteResult(ctx, box)
+				return t.tempMailDeleteResult(ctx, box)
 			}
 			return actool.Errorf("未知 action：" + action + "（可选 create / inbox / read / delete / domains）"), nil
 		})
@@ -424,8 +425,8 @@ func tempMailNoBoxHint(mailboxID, address string) string {
 	return "本进程还没有建过信箱"
 }
 
-func tempMailDomainsResult(ctx context.Context) (actool.Result, error) {
-	doms, err := tempMailDomains(ctx)
+func (t *ToolSet) tempMailDomainsResult(ctx context.Context) (actool.Result, error) {
+	doms, err := t.tempMailDomains(ctx)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -435,8 +436,8 @@ func tempMailDomainsResult(ctx context.Context) (actool.Result, error) {
 	return jsonResult(map[string]any{"base": config.TempMailBaseURL(), "count": len(doms), "domains": doms})
 }
 
-func tempMailCreateResult(ctx context.Context) (actool.Result, error) {
-	box, domain, err := createMailbox(ctx)
+func (t *ToolSet) tempMailCreateResult(ctx context.Context) (actool.Result, error) {
+	box, domain, err := t.createMailbox(ctx)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -446,8 +447,8 @@ func tempMailCreateResult(ctx context.Context) (actool.Result, error) {
 	})
 }
 
-func tempMailInboxResult(ctx context.Context, box *tempMailbox) (actool.Result, error) {
-	r, err := authedGet(ctx, box, "/messages")
+func (t *ToolSet) tempMailInboxResult(ctx context.Context, box *tempMailbox) (actool.Result, error) {
+	r, err := t.authedGet(ctx, box, "/messages")
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -486,11 +487,11 @@ func tempMailInboxResult(ctx context.Context, box *tempMailbox) (actool.Result, 
 	})
 }
 
-func tempMailReadResult(ctx context.Context, box *tempMailbox, id string) (actool.Result, error) {
+func (t *ToolSet) tempMailReadResult(ctx context.Context, box *tempMailbox, id string) (actool.Result, error) {
 	if id == "" {
 		return actool.Errorf("action=read 需要邮件 id（先 action=inbox 拿到 id）"), nil
 	}
-	r, err := authedGet(ctx, box, "/messages/"+id)
+	r, err := t.authedGet(ctx, box, "/messages/"+id)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -533,16 +534,16 @@ func tempMailReadResult(ctx context.Context, box *tempMailbox, id string) (actoo
 	return jsonResult(out)
 }
 
-func tempMailDeleteResult(ctx context.Context, box *tempMailbox) (actool.Result, error) {
-	r, err := tempMailCall(ctx, http.MethodDelete, "/me", box.Token, nil)
+func (t *ToolSet) tempMailDeleteResult(ctx context.Context, box *tempMailbox) (actool.Result, error) {
+	r, err := t.tempMailCall(ctx, http.MethodDelete, "/me", box.Token, nil)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if r.Status == http.StatusUnauthorized {
-		if err := tempMailReauth(ctx, box); err != nil {
+		if err := t.tempMailReauth(ctx, box); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		if r, err = tempMailCall(ctx, http.MethodDelete, "/me", box.Token, nil); err != nil {
+		if r, err = t.tempMailCall(ctx, http.MethodDelete, "/me", box.Token, nil); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
 	}
